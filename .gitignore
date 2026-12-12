@@ -1,0 +1,21 @@
+# Generated release packages
+/epaympay*.zip
+
+# Per-install state
+/install/install.lock
+/assets/uploads/*
+!/assets/uploads/.gitkeep
+
+# Runtime logs and temporary files
+*.log
+/plugins/*/inc/log/
+/plugins/*/inc/logs/
+/plugins/*/inc/temp/
+/plugins/*/inc/tmp/
+/plugins/kuaiqian/temp/
+/plugins/sandpay/logs/
+
+# Local editor and operating system files
+.DS_Store
+Thumbs.db
+desktop.ini

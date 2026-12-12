@@ -1,0 +1,16 @@
+{
+    "require": {
+        "cccyun/alipay-sdk": "^1.9",
+        "cccyun/wechatpay-sdk": "^1.10",
+        "cccyun/qqpay-sdk": "^1.2",
+        "lpilp/guomi": "^2.0"
+    },
+    "scripts": {
+        "post-install-cmd": [
+            "@php scripts/trim-vendor.php"
+        ],
+        "post-update-cmd": [
+            "@php scripts/trim-vendor.php"
+        ]
+    }
+}
