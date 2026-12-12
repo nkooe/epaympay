@@ -56,7 +56,7 @@ class Plugin {
 				$channel['apptype'] = explode(',',$channel['apptype']);
 	
 				if(!empty($userrow['ordername']))$conf['ordername']=$userrow['ordername'];
-				$ordername = !empty($conf['ordername'])?ordername_replace($conf['ordername'],$order['name'],$order['uid'],$trade_no,$order['out_trade_no']):$order['name'];
+				$ordername = ordername_replace($conf['ordername'] ?? '', $order['name'], $order['uid'], $trade_no, $order['out_trade_no'], $order['money'] ?? null);
 				$order['plugin'] = $channel['plugin'];
 				if(!empty($order['cert_info'])){
 					$cert_info = json_decode($order['cert_info'], true);
@@ -130,7 +130,7 @@ class Plugin {
 		return true;
 	}
 
-	static public function loadForSubmit($plugin, $trade_no, $ismapi=false){
+	static public function loadForSubmit($plugin, $trade_no, $ismapi=false, $amount=null){
 		global $DB,$conf,$order,$channel,$ordername,$userrow;
 		if(preg_match('/^(.[a-zA-Z0-9]+)$/',$plugin) && preg_match('/^(.[0-9]+)$/',$trade_no)){
 			$func = 'submit';
@@ -141,7 +141,7 @@ class Plugin {
 			if(!$channel)throw new Exception('当前支付通道信息不存在');
 			$channel['apptype'] = explode(',',$channel['apptype']);
 			if(!empty($userrow['ordername']))$conf['ordername']=$userrow['ordername'];
-			$ordername = !empty($conf['ordername'])?ordername_replace($conf['ordername'],$order['name'],$order['uid'],$trade_no,$order['out_trade_no']):$order['name'];
+			$ordername = ordername_replace($conf['ordername'] ?? '', $order['name'], $order['uid'], $trade_no, $order['out_trade_no'], $amount ?? ($order['money'] ?? null));
 
 			return self::loadClass($plugin, $func, $trade_no);
 		}else{

@@ -583,7 +583,7 @@ class Payment {
         if($result['rest_amount'] == 0) throw new Exception('剩余冻结金额为0');
         if($result['order_status'] == 'AUTHORIZED'){
             $auth_no = $result['auth_no'];
-            $ordername = !empty($conf['ordername'])?ordername_replace($conf['ordername'],$order['name'],$order['uid'],$trade_no):$order['name'];
+            $ordername = ordername_replace($conf['ordername'] ?? '', $order['name'], $order['uid'], $trade_no, null, $order['money'] ?? null);
             $bizContent = [
                 'out_trade_no' => $trade_no,
                 'total_amount' => $result['rest_amount'],

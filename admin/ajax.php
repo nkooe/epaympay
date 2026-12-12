@@ -110,6 +110,36 @@ case 'getcount':
 	exit(json_encode($result));
 break;
 
+case 'saveOrdernameAmountRules':
+	$input = $_POST['ordername_amount_rules'] ?? null;
+	$rules = is_string($input) ? json_decode($input) : null;
+	if(!is_array($rules))exit(json_encode(['code'=>-1,'msg'=>'商品名称金额规则格式错误']));
+	$valid_rules = [];
+	foreach($rules as $index=>$rule){
+		if(!is_object($rule) || !is_string($rule->name ?? null) || !is_string($rule->min ?? null) || !is_string($rule->max ?? null)){
+			exit(json_encode(['code'=>-1,'msg'=>'商品名称金额规则格式错误']));
+		}
+		$name = trim($rule->name);
+		$min = trim($rule->min);
+		$max = trim($rule->max);
+		$min_cents = ordername_amount_to_cents($min);
+		$max_cents = ordername_amount_to_cents($max);
+		if($name==='' || $min_cents===null || $max_cents===null || $min_cents>$max_cents){
+			exit(json_encode(['code'=>-1,'msg'=>'第'.($index+1).'行请填写商品名称和有效的金额区间']));
+		}
+		$valid_rules[] = ['name'=>$name, 'min'=>$min, 'max'=>$max];
+	}
+	$encoded_rules = json_encode($valid_rules);
+	if($encoded_rules===false)exit(json_encode(['code'=>-1,'msg'=>'商品名称包含无法保存的字符']));
+	if(strlen($encoded_rules)>65535)exit(json_encode(['code'=>-1,'msg'=>'商品名称金额规则过多，请减少后再保存']));
+	$saved = $DB->transaction(function() use ($CACHE, $encoded_rules){
+		return saveSetting('ordername_amount_rules', $encoded_rules)!==false && $CACHE->clear()!==false;
+	});
+	if(!$saved){
+		exit(json_encode(['code'=>-1,'msg'=>'保存失败，请重试']));
+	}
+	exit(json_encode(['code'=>0,'rules'=>$valid_rules]));
+break;
 case 'set':
 	if(isset($_POST['localurl'])){
 		if(!empty($_POST['localurl']) && (substr($_POST['localurl'],0,4)!='http' || substr($_POST['localurl'],-1)!='/'))exit('{"code":-1,"msg":"回调专用网址格式错误"}');

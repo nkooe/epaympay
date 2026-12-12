@@ -334,7 +334,7 @@ echo '<tr><td><b>'.$value.'</b><input type="hidden" name="info['.$key.'][type]" 
 		</div>
 		<div class="form-group">
 			<label class="col-sm-4 control-label">商品名称自定义</label>
-			<div class="col-sm-8"><input type="text" name="config[ordername]" value="" class="form-control" placeholder="留空则与系统设置一致"/></div>
+			<div class="col-sm-8"><input type="text" name="config[ordername]" value="" class="form-control" placeholder="留空则与系统设置一致"/><font color="green">多个名称用|隔开，可随机使用。</font></div>
 		</div>
 		<?php if(class_exists('\\lib\\Complain\\CommUtil')){?><div class="form-group">
 			<label class="col-sm-4 control-label">交易投诉处理功能</label>

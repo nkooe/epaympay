@@ -849,12 +849,54 @@ function processProfitSharing($trade_no, $status, $errmsg = null, $settle_no = n
 	\lib\ProfitSharing\CommUtil::processNotify($trade_no, $status, $errmsg, $settle_no);
 }
 
-function ordername_replace($name,$oldname,$uid,$order,$outorder=null){
-	global $DB;
-	/*if(strpos($name, '|')){
-		$names = explode('|', $name);
-		$name = $names[array_rand($names)];
-	}*/
+function ordername_amount_to_cents($amount){
+	if(!is_scalar($amount))return null;
+	$amount = trim((string)$amount);
+	if($amount==='' || !preg_match('/^\d{1,8}(?:\.\d{1,2})?$/', $amount))return null;
+	$parts = explode('.', $amount, 2);
+	$decimal = isset($parts[1]) ? str_pad($parts[1], 2, '0') : '00';
+	return ((int)$parts[0] * 100) + (int)$decimal;
+}
+
+function ordername_pick_by_order($values, $order, $context){
+	$values = array_values($values);
+	$count = count($values);
+	if($count===0)return '';
+	if($count===1)return $values[0];
+	$hash = hash('sha256', (string)$order."\0".$context, true);
+	$number = unpack('Nindex', substr($hash, 0, 4));
+	return $values[$number['index'] % $count];
+}
+
+function ordername_replace($name,$oldname,$uid,$order,$outorder=null,$amount=null){
+	global $DB,$conf;
+	$name = (string)$name;
+	$amount_cents = ordername_amount_to_cents($amount);
+	$rules = json_decode((string)($conf['ordername_amount_rules'] ?? '[]'), true);
+	$matching_names = [];
+	if($amount_cents!==null && is_array($rules)){
+		foreach($rules as $rule){
+			if(!is_array($rule) || !is_string($rule['name'] ?? null))continue;
+			$rule_name = trim($rule['name']);
+			$min_cents = ordername_amount_to_cents($rule['min'] ?? '');
+			$max_cents = ordername_amount_to_cents($rule['max'] ?? '');
+			if($rule_name!=='' && $min_cents!==null && $max_cents!==null && $min_cents<=$max_cents && $amount_cents>=$min_cents && $amount_cents<=$max_cents){
+				$matching_names[] = $rule_name;
+			}
+		}
+	}
+	if($matching_names){
+		$context = 'amount:'.$amount_cents.':'.json_encode($matching_names, JSON_UNESCAPED_UNICODE);
+		$name = ordername_pick_by_order($matching_names, $order, $context);
+	}elseif(!empty($name)){
+		if(strpos($name,'|')!==false){
+			$name_choices = array_filter(array_map('trim', explode('|', $name)), 'strlen');
+			$name = ordername_pick_by_order($name_choices, $order, 'name:'.$name);
+		}
+	}else{
+		return $oldname;
+	}
+	if($name==='')return $oldname;
 	if(strpos($name,'[name]')!==false){
 		$name = str_replace('[name]', $oldname, $name);
 	}

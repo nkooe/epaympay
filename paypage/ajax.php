@@ -95,7 +95,7 @@ if(!empty($paytype) && isset($_SESSION['paypage_typeid']) && isset($_SESSION['pa
 
 		$ordername = 'onlinepay'.time();
 		if(!empty($userrow['ordername']))$conf['ordername']=$userrow['ordername'];
-		$ordername = !empty($conf['ordername'])?ordername_replace($conf['ordername'],$ordername,$uid,$trade_no,$trade_no):$ordername;
+		$ordername = ordername_replace($conf['ordername'] ?? '', $ordername, $uid, $trade_no, $trade_no, number_format((float)$money, 2, '.', ''));
 		$channel = $subchannelid > 0 ? \lib\Channel::getSub($subchannelid) : \lib\Channel::get($channelid, $userrow['channelinfo']);
 		if(!$channel)showerrorjson('支付通道不存在');
 		$channel['apptype'] = explode(',',$channel['apptype']);

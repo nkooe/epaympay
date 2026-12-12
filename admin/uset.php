@@ -143,7 +143,7 @@ $group=\lib\Channel::getGroup($row['gid']);
 <div class="form-group">
 <label>商品名称自定义:</label><br>
 <input type="text" class="form-control" name="ordername" value="<?php echo $row['ordername']?>" placeholder="默认以系统设置里面的为准">
-<font color="green">支持变量值：[name]原商品名称，[order]支付订单号，[outorder]商户订单号，[time]时间戳，[qq]当前商户的联系QQ</font>
+<font color="green">支持变量值：[name]原商品名称，[order]支付订单号，[outorder]商户订单号，[time]时间戳，[qq]当前商户的联系QQ。多个名称用|隔开，可随机使用。</font>
 </div>
 <div class="form-group">
 <label>商户保证金余额:</label><br>

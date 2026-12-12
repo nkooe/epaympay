@@ -251,7 +251,7 @@ class Pay
         $order['min_age'] = $min_age;
 
         try{
-            $result = \lib\Plugin::loadForSubmit($submitData['plugin'], $trade_no);
+            $result = \lib\Plugin::loadForSubmit($submitData['plugin'], $trade_no, false, number_format((float)$money, 2, '.', ''));
             $result['submit'] = true;
             \lib\Payment::echoDefault($result);
         }catch(Exception $e){
@@ -525,7 +525,7 @@ class Pay
         }
 
         try{
-            $result = \lib\Plugin::loadForSubmit($submitData['plugin'], $trade_no, true);
+            $result = \lib\Plugin::loadForSubmit($submitData['plugin'], $trade_no, true, number_format((float)$money, 2, '.', ''));
             \lib\Payment::echoJson($result);
         }catch(Exception $e){
             echojsonmsg($e->getMessage());

@@ -379,8 +379,12 @@ $(document).ready(function(){
 	  <div class="col-sm-9"><input type="text" name="blockalert" value="<?php echo $conf['blockalert']; ?>" class="form-control" placeholder="该商品禁止出售"/></div>
 	</div><br/>
 	<div class="form-group">
-	  <label class="col-sm-3 control-label">商品名称自定义</label>
-	  <div class="col-sm-9"><input type="text" name="ordername" value="<?php echo $conf['ordername']; ?>" class="form-control" placeholder="默认使用原商品名称"/><font color="green">支持变量值：[name]原商品名称，[order]支付订单号，[outorder]商户订单号，[time]时间戳，[qq]当前商户的联系QQ，[phone]当前商户的手机号</font></div>
+	  <label class="col-sm-3 control-label" for="ordername">商品名称自定义</label>
+	  <div class="col-sm-9">
+		<textarea name="ordername" id="ordername" class="form-control" rows="2" placeholder="默认使用原商品名称"><?php echo htmlspecialchars((string)($conf['ordername'] ?? ''), ENT_QUOTES, 'UTF-8'); ?></textarea>
+		<font color="green">支持变量值：[name]原商品名称，[order]支付订单号，[outorder]商户订单号，[time]时间戳，[qq]当前商户的联系QQ，[phone]当前商户的手机号。多个名称用|隔开，可随机使用。</font>
+		<button type="button" class="btn btn-link ordername-rules-trigger" data-toggle="modal" data-target="#ordername-rules">根据订单金额匹配商品名称</button>
+	  </div>
 	</div><br/>
 	<div class="form-group">
 	  <label class="col-sm-3 control-label">扫码页面隐藏商品名称</label>
@@ -453,6 +457,54 @@ $(document).ready(function(){
 	</div>
   </form>
 </div>
+</div>
+<style>
+.ordername-rules-trigger{padding:0;vertical-align:baseline;white-space:normal;text-align:left}
+#ordername-rules .modal-dialog{width:auto;max-width:800px;margin-left:auto;margin-right:auto}
+#ordername-rules .modal-content{border-radius:10px}
+#ordername-rules .modal-header,#ordername-rules .modal-footer{border:0}
+#ordername-rules .modal-footer .btn{min-width:72px}
+.ordername-rules-toolbar{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.ordername-rules-toolbar .btn{flex-shrink:0}
+.ordername-rules-table-wrap{max-height:48vh;overflow:auto}
+.ordername-rules-table{margin:0;table-layout:fixed}
+.ordername-rules-table th{background:#f7f8fa}
+.ordername-rules-table .ordername-rules-empty{text-align:center;padding:24px;color:#646b76}
+.ordername-rules-table .ordername-rule-delete{color:#a94442;padding-left:0;padding-right:0}
+.ordername-rules-table .ordername-rule-invalid{border-color:#a94442}
+@media(max-width:830px){#ordername-rules .modal-dialog{margin-left:12px;margin-right:12px}}
+@media(max-width:540px){.ordername-rules-toolbar{align-items:flex-start;flex-direction:column}.ordername-rules-table col:first-child{width:37%!important}.ordername-rules-table col:nth-child(2),.ordername-rules-table col:nth-child(3){width:23%!important}.ordername-rules-table col:last-child{width:17%!important}.ordername-rules-table .form-control{padding-left:5px;padding-right:5px}.ordername-rules-table>tbody>tr>td,.ordername-rules-table>thead>tr>th{padding:4px}}
+</style>
+<div class="modal" id="ordername-rules" role="dialog" tabindex="-1" aria-labelledby="ordername-rules-title" data-backdrop="static">
+	<div class="modal-dialog" role="document">
+		<div class="modal-content">
+			<div class="modal-header">
+				<button type="button" class="close" data-dismiss="modal" aria-label="关闭"><span aria-hidden="true">&times;</span></button>
+				<h4 class="modal-title" id="ordername-rules-title">根据订单金额匹配商品名称</h4>
+			</div>
+			<form id="ordername-rules-form" novalidate>
+				<div class="modal-body">
+					<input type="hidden" id="ordername-rules-value" value="<?php echo htmlspecialchars((string)($conf['ordername_amount_rules'] ?? '[]'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?>">
+					<div class="ordername-rules-toolbar">
+						<button type="button" class="btn btn-primary btn-sm ordername-rule-add">新增一行</button>
+						<span>订单金额在最小金额和最大金额之间（含边界）时使用对应名称，多条匹配时随机选一条。</span>
+					</div>
+					<div class="ordername-rules-table-wrap">
+						<table class="table table-bordered ordername-rules-table">
+							<colgroup><col style="width:48%"><col style="width:20%"><col style="width:20%"><col style="width:12%"></colgroup>
+							<thead><tr><th scope="col">商品名称</th><th scope="col">最小金额</th><th scope="col">最大金额</th><th scope="col" class="text-center">操作</th></tr></thead>
+							<tbody><tr class="ordername-rules-empty-row"><td colspan="4" class="ordername-rules-empty">暂无数据</td></tr></tbody>
+						</table>
+					</div>
+					<p class="text-danger ordername-rules-error" role="alert" hidden></p>
+				</div>
+				<div class="modal-footer">
+					<button type="button" class="btn btn-default" data-dismiss="modal">取消</button>
+					<button type="submit" class="btn btn-primary">保存</button>
+				</div>
+			</form>
+		</div>
+	</div>
 </div>
 <div class="panel panel-primary">
 <div class="panel-heading"><h3 class="panel-title">支付宝快捷登录相关设置</h3></div>
@@ -1975,6 +2027,103 @@ function checkURL(obj)
 		url = url+"/";
 	}
 	$(obj).val(url);
+}
+var $ordernameRules = $('#ordername-rules');
+var $ordernameRulesValue = $('#ordername-rules-value');
+var $ordernameRulesForm = $('#ordername-rules-form');
+if($ordernameRules.length){
+	var $rulesBody = $ordernameRules.find('tbody');
+	var $emptyRow = $rulesBody.find('.ordername-rules-empty-row');
+	var $rulesError = $ordernameRules.find('.ordername-rules-error');
+	var $rulesSave = $ordernameRulesForm.find(':submit');
+
+	function appendOrdernameRule(rule){
+		var $row = $('<tr class="ordername-rule-row">'+
+			'<td><input type="text" class="form-control input-sm" data-field="name" aria-label="商品名称"></td>'+
+			'<td><input type="text" class="form-control input-sm" inputmode="decimal" data-field="min" placeholder="必填" aria-label="最小金额"></td>'+
+			'<td><input type="text" class="form-control input-sm" inputmode="decimal" data-field="max" placeholder="必填" aria-label="最大金额"></td>'+
+			'<td class="text-center"><button type="button" class="btn btn-link btn-sm ordername-rule-delete">删除</button></td></tr>');
+		$row.find('input').each(function(){
+			$(this).val(rule[$(this).attr('data-field')] || '');
+		});
+		$emptyRow.hide();
+		return $row.appendTo($rulesBody);
+	}
+
+	$ordernameRules.on('show.bs.modal', function(){
+		$rulesError.prop('hidden', true);
+		$rulesBody.find('.ordername-rule-row').remove();
+		$emptyRow.show();
+		var rules;
+		try{
+			rules = JSON.parse($ordernameRulesValue.val() || '[]');
+		}catch(e){
+			return;
+		}
+		if(Array.isArray(rules))rules.forEach(appendOrdernameRule);
+	}).on('click', '.ordername-rule-add', function(){
+		appendOrdernameRule({}).find('input').first().focus();
+	}).on('click', '.ordername-rule-delete', function(){
+		$(this).closest('tr').remove();
+		$emptyRow.toggle(!$rulesBody.find('.ordername-rule-row').length);
+		$ordernameRules.find('.ordername-rule-add').focus();
+	}).on('hide.bs.modal', function(event){
+		if($rulesSave.prop('disabled'))event.preventDefault();
+	});
+
+	$ordernameRulesForm.on('submit', function(event){
+		event.preventDefault();
+		if($rulesSave.prop('disabled'))return;
+		$rulesError.prop('hidden', true);
+		$rulesBody.find('input').removeClass('ordername-rule-invalid').removeAttr('aria-invalid');
+		var rules = [];
+		var amountFormat = /^\d{1,8}(?:\.\d{1,2})?$/;
+		var $invalidFields;
+		var invalidRow;
+		$rulesBody.find('.ordername-rule-row').each(function(index){
+			var $fields = $(this).find('input');
+			var name = $.trim($fields.eq(0).val());
+			var min = $.trim($fields.eq(1).val());
+			var max = $.trim($fields.eq(2).val());
+			if(!name && !min && !max)return;
+			var minValid = amountFormat.test(min);
+			var maxValid = amountFormat.test(max);
+			var reversedRange = minValid && maxValid && Number(min)>Number(max);
+			$invalidFields = $fields.filter(function(field){
+				return [!name, !minValid || reversedRange, !maxValid || reversedRange][field];
+			});
+			if($invalidFields.length){
+				invalidRow = index + 1;
+				return false;
+			}
+			rules.push({name:name, min:min, max:max});
+		});
+		if(invalidRow){
+			$invalidFields.addClass('ordername-rule-invalid').attr('aria-invalid','true').first().focus();
+			$rulesError.text('第'+invalidRow+'行请填写商品名称和有效的金额区间，金额最多保留两位小数。').prop('hidden', false);
+			return;
+		}
+		$rulesSave.prop('disabled', true).text('保存中…');
+		$.ajax({
+			type:'POST',
+			url:'ajax.php?act=saveOrdernameAmountRules',
+			data:{ordername_amount_rules:JSON.stringify(rules)},
+			dataType:'json'
+		}).done(function(data){
+			$rulesSave.prop('disabled', false);
+			if(data.code==0){
+				$ordernameRulesValue.val(JSON.stringify(data.rules));
+				$ordernameRules.modal('hide');
+				layer.msg('商品名称金额规则已保存');
+			}else{
+				$rulesError.text(data.msg || '保存失败').prop('hidden', false);
+			}
+		}).fail(function(){
+			$rulesError.text('保存失败，请重试。').prop('hidden', false);
+		}).always(function(){
+			$rulesSave.prop('disabled', false).text('保存');
+		});
+	});
 }
 function saveSetting(obj){
 	if($("input[name='localurl_alipay']").length>0 && $("input[name='localurl_alipay']").val()!=''){
