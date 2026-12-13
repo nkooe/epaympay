@@ -101,7 +101,6 @@ $(document).ready(function(){
         classes: 'table table-striped table-hover table-bordered',
         columns: [
             {field: '', checkbox: true},
-            {field: 'id', title: '记录号'},
             {field: 'created_at', title: '拦截时间'},
             {
                 field: 'limit_type',

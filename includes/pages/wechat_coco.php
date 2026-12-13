@@ -233,6 +233,7 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
             color: #fff;
             background: var(--wechat-cashier-green);
             box-shadow: 0 7px 18px rgb(7 193 96 / 18%);
+            font-family: inherit;
         }
         .wechat-cashier-service-button svg, .wechat-cashier-pay-button svg { width: 19px; height: 19px; }
         .wechat-cashier-service-button:hover {
@@ -247,6 +248,7 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
             box-shadow: 0 9px 22px rgb(7 193 96 / 24%);
         }
         .wechat-cashier-service-button:active, .wechat-cashier-pay-button:active { transform: scale(.99); }
+        .wechat-cashier-pay-button:disabled { opacity: .65; cursor: wait; }
         .wechat-cashier-service-button:focus-visible,
         .wechat-cashier-pay-button:focus-visible {
             outline: 3px solid #176c43;
@@ -381,7 +383,20 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
                         <?php } ?>
                     </dl>
 
-                    <?php if ($isConfirmPage && !empty($cashier_submit_url)) { ?>
+                    <?php if ($isConfirmPage && !empty($cashier_jsapi_url)) { ?>
+                    <button class="wechat-cashier-pay-button" id="wechat-cashier-jsapi-button" type="button">
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path d="M7 10V7a5 5 0 0 1 10 0v3M6 10h12v10H6V10Z"
+                                  stroke="currentColor" stroke-width="1.8"
+                                  stroke-linecap="round" stroke-linejoin="round"/>
+                            <path d="M12 14v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                        </svg>
+                        立即支付
+                    </button>
+                    <p class="wechat-cashier-pay-note" id="wechat-cashier-jsapi-status" aria-live="polite">
+                        点击后将在当前页面唤起微信支付
+                    </p>
+                    <?php } elseif ($isConfirmPage && !empty($cashier_submit_url)) { ?>
                     <a class="wechat-cashier-pay-button"
                        href="<?php echo $escape($cashier_submit_url ?? ''); ?>">
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -413,6 +428,100 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
         </section>
     </main>
 </div>
+
+<?php if ($isConfirmPage && !empty($cashier_jsapi_url)) { ?>
+<script>
+(function () {
+    var button = document.getElementById('wechat-cashier-jsapi-button');
+    var status = document.getElementById('wechat-cashier-jsapi-status');
+    var requestUrl = <?php echo json_encode(
+        (string)$cashier_jsapi_url,
+        JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+    ); ?>;
+    var tradeNo = <?php echo json_encode(
+        (string)$tradeNo,
+        JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+    ); ?>;
+
+    function showError(message) {
+        button.disabled = false;
+        status.textContent = message;
+    }
+
+    function checkOrderStatus() {
+        var query = new URLSearchParams({type: 'wxpay', trade_no: tradeNo});
+        fetch('/getshop.php?' + query.toString(), {
+            credentials: 'same-origin',
+            cache: 'no-store'
+        }).then(function (response) {
+            return response.json();
+        }).then(function (result) {
+            if (result && Number(result.code) === 1 && result.backurl) {
+                window.location.replace(result.backurl);
+                return;
+            }
+            window.setTimeout(checkOrderStatus, 1200);
+        }).catch(function () {
+            window.setTimeout(checkOrderStatus, 2000);
+        });
+    }
+
+    function invokeWechatPay(parameters) {
+        function invoke() {
+            window.WeixinJSBridge.invoke(
+                'getBrandWCPayRequest',
+                parameters,
+                function (result) {
+                    if (result.err_msg === 'get_brand_wcpay_request:ok') {
+                        status.textContent = '支付结果确认中…';
+                        checkOrderStatus();
+                        return;
+                    }
+                    if (result.err_msg === 'get_brand_wcpay_request:cancel') {
+                        showError('已取消支付，可再次点击立即支付');
+                        return;
+                    }
+                    showError('微信支付未完成，请重试');
+                }
+            );
+        }
+
+        if (typeof window.WeixinJSBridge === 'undefined') {
+            document.addEventListener('WeixinJSBridgeReady', invoke, {once: true});
+            return;
+        }
+        invoke();
+    }
+
+    button.addEventListener('click', function () {
+        if (button.disabled) return;
+        button.disabled = true;
+        status.textContent = '正在准备微信支付…';
+
+        fetch(requestUrl, {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: {'Accept': 'application/json'}
+        }).then(function (response) {
+            if (!response.ok) throw new Error('支付请求失败');
+            return response.json();
+        }).then(function (result) {
+            if (result && Number(result.code) === 0 && result.payurl) {
+                window.location.replace(result.payurl);
+                return;
+            }
+            if (!result || Number(result.code) !== 0 || !result.data) {
+                throw new Error(result && result.msg ? result.msg : '未获取到微信支付参数');
+            }
+            invokeWechatPay(result.data);
+        }).catch(function (error) {
+            showError(error.message || '微信支付请求失败，请重试');
+        });
+    });
+}());
+</script>
+<?php } ?>
 
 <?php if (!$isConfirmPage) { ?>
 <script src="/assets/vendor/jquery/1.12.4/jquery.min.js"></script>

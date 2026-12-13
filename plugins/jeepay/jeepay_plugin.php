@@ -65,8 +65,8 @@ class jeepay_plugin
 		if($order['typename']=='alipay'){
 			return ['type'=>'jump','url'=>'/pay/alipay/'.TRADE_NO.'/'];
 		}elseif($order['typename']=='wxpay'){
-			if(checkwechat() && in_array('3',$channel['apptype'])){
-				return ['type'=>'jump','url'=>'/pay/wxjspay/'.TRADE_NO.'/?d=1'];
+			if(in_array('3',$channel['apptype'], true)){
+				return ['type'=>'jump','url'=>'/pay/wxpay/'.TRADE_NO.'/'];
 			}elseif(checkmobile()){
 				return ['type'=>'jump','url'=>'/pay/wxwappay/'.TRADE_NO.'/'];
 			}else{
@@ -83,8 +83,8 @@ class jeepay_plugin
 		if($order['typename']=='alipay'){
 			return self::alipay();
 		}elseif($order['typename']=='wxpay'){
-			if($mdevice=='wechat' && in_array('3',$channel['apptype'])){
-				return ['type'=>'jump','url'=>$siteurl.'pay/wxjspay/'.TRADE_NO.'/?d=1'];
+			if(in_array('3', $channel['apptype'], true)){
+				return ['type'=>'jump','url'=>$siteurl.'pay/wxpay/'.TRADE_NO.'/'];
 			}elseif($device=='mobile'){
 				return self::wxwappay();
 			}else{
@@ -113,6 +113,221 @@ class jeepay_plugin
 	{
 		list($s1, $s2) = explode(' ', microtime());
 		return (float)sprintf('%.0f', (floatval($s1) + floatval($s2)) * 1000);
+	}
+
+	// 微信扫码先绑定身份，只有确认页按钮才会创建 Jeepay 支付单。
+	static private function cashierExpiresAt()
+	{
+		global $order;
+		$createdAt = strtotime((string)($order['addtime'] ?? ''));
+		return ($createdAt !== false ? $createdAt : time()) + 1800;
+	}
+
+	static private function cashierSignature($purpose, $tradeNo, $expiresAt, $domain, $buyer = '')
+	{
+		global $order;
+		if(!defined('SYS_KEY')) throw new Exception('系统签名密钥未加载');
+		$payload = 'jeepay|'.$purpose.'|'.$tradeNo.'|'.(int)$order['channel'];
+		$payload .= '|'.(int)$expiresAt.'|'.$domain;
+		if($buyer !== '') $payload .= '|'.$buyer;
+		return hash_hmac('sha256', $payload, SYS_KEY);
+	}
+
+	static private function cashierEntryUrl($tradeNo, $expiresAt, $domain)
+	{
+		$query = http_build_query([
+			'cashier' => 'scan',
+			'expires' => $expiresAt,
+			'token' => self::cashierSignature('entry', $tradeNo, $expiresAt, $domain),
+		], '', '&', PHP_QUERY_RFC3986);
+		return rtrim($domain, '/').'/pay/wxjspay/'.rawurlencode($tradeNo).'/?'.$query;
+	}
+
+	static private function verifyCashierRequest($tradeNo)
+	{
+		global $order;
+		$expiresAt = $_GET['expires'] ?? '';
+		$token = $_GET['token'] ?? '';
+		if(!is_scalar($expiresAt) || !ctype_digit((string)$expiresAt)
+			|| !is_string($token) || $token === '') return false;
+
+		$expiresAt = (int)$expiresAt;
+		if($expiresAt <= time() || $expiresAt > self::cashierExpiresAt()) return false;
+		try{
+			$domain = select_cashier_domain($tradeNo, $expiresAt);
+		}catch(Throwable $e){
+			return false;
+		}
+
+		$scheme = function_exists('is_https') && is_https() ? 'https' : 'http';
+		$host = isset($_SERVER['HTTP_HOST']) ? trim((string)$_SERVER['HTTP_HOST']) : '';
+		$currentDomains = parse_cashier_domains($scheme.'://'.$host.'/');
+		if(!$currentDomains || !hash_equals($domain, $currentDomains[0])) return false;
+
+		$expected = self::cashierSignature('entry', $tradeNo, $expiresAt, $domain);
+		if(!hash_equals($expected, $token)) return false;
+		return ['expires' => $expiresAt, 'domain' => $domain];
+	}
+
+	static private function cashierPage()
+	{
+		global $channel, $order;
+		$status = (int)($order['status'] ?? -1);
+		if($status === 1){
+			$callback = creat_callback($order);
+			return ['type'=>'return', 'url'=>$callback['return']];
+		}
+		if($status !== 0) return ['type'=>'error', 'msg'=>'订单已完成，请勿重复支付'];
+		if(!in_array('3', $channel['apptype'], true)){
+			return ['type'=>'error', 'msg'=>'Jeepay通道未开启微信公众号支付'];
+		}
+
+		$expiresAt = self::cashierExpiresAt();
+		if($expiresAt <= time()) return ['type'=>'error', 'msg'=>'订单已过期，请重新发起支付'];
+		try{
+			$domain = select_cashier_domain(TRADE_NO, $expiresAt);
+			return [
+				'type' => 'page',
+				'page' => 'wechat_coco',
+				'expire' => $expiresAt,
+				'data' => [
+					'cashier_stage' => 'cashier',
+					'cashier_entry_url' => self::cashierEntryUrl(TRADE_NO, $expiresAt, $domain),
+				],
+			];
+		}catch(Throwable $e){
+			return ['type'=>'error', 'msg'=>'收银台域名配置无效或暂时无法分配'];
+		}
+	}
+
+	static private function cashierScan()
+	{
+		global $DB, $channel, $order;
+		$tradeNo = TRADE_NO;
+		$request = self::verifyCashierRequest($tradeNo);
+		if(!$request || !checkwechat() || (int)($order['status'] ?? -1) !== 0
+			|| (int)$order['channel'] !== (int)$channel['id']){
+			return ['type'=>'error', 'msg'=>'收银台链接已失效，请重新打开订单'];
+		}
+
+		try{
+			if((int)($channel['appwxmp'] ?? 0) > 0){
+				$wxinfo = \lib\Channel::getWeixin((int)$channel['appwxmp']);
+				if(!$wxinfo) return ['type'=>'error', 'msg'=>'支付通道绑定的微信公众号不存在'];
+				$buyer = wechat_oauth($wxinfo);
+			}else{
+				$buyer = $_GET['channelUserId'] ?? '';
+				if(!is_string($buyer) || $buyer === ''){
+					$redirectUrl = self::cashierEntryUrl($tradeNo, $request['expires'], $request['domain']);
+					$param = [
+						'mchNo' => $channel['appmchid'],
+						'appId' => $channel['appid'],
+						'ifCode' => 'AUTO',
+						'redirectUrl' => $redirectUrl,
+						'reqTime' => self::getMillisecond(),
+						'version' => '1.0',
+						'signType' => 'MD5',
+					];
+					$param['sign'] = self::make_sign($param, $channel['appkey']);
+					$jumpUrl = $channel['appurl'].'api/channelUserId/jump?'.http_build_query($param);
+					return ['type'=>'jump', 'url'=>$jumpUrl];
+				}
+			}
+
+			if(!is_string($buyer) || $buyer === '' || strlen($buyer) > 128){
+				throw new Exception('微信用户标识获取失败');
+			}
+			$blocks = checkBlockUser($buyer, $tradeNo);
+			if($blocks) return $blocks;
+
+			$stored = $DB->getRow(
+				'SELECT buyer,status,channel FROM pre_order WHERE trade_no=:trade LIMIT 1',
+				[':trade' => $tradeNo]
+			);
+			if(!$stored || (int)$stored['status'] !== 0
+				|| (int)$stored['channel'] !== (int)$channel['id']){
+				return ['type'=>'error', 'msg'=>'订单已完成或支付通道不匹配'];
+			}
+			if(!empty($stored['buyer']) && !hash_equals((string)$stored['buyer'], $buyer)){
+				return ['type'=>'error', 'msg'=>'此订单已绑定其他微信用户'];
+			}
+			if(empty($stored['buyer'])){
+				$DB->exec(
+					"UPDATE pre_order SET buyer=:buyer WHERE trade_no=:trade AND channel=:channel
+					 AND status=0 AND (buyer IS NULL OR buyer='')",
+					[':buyer'=>$buyer, ':trade'=>$tradeNo, ':channel'=>(int)$channel['id']]
+				);
+			}
+			$stored = $DB->getRow(
+				'SELECT buyer,status,channel FROM pre_order WHERE trade_no=:trade LIMIT 1',
+				[':trade' => $tradeNo]
+			);
+			if(!$stored || (int)$stored['status'] !== 0
+				|| (int)$stored['channel'] !== (int)$channel['id']
+				|| !is_string($stored['buyer']) || !hash_equals($stored['buyer'], $buyer)){
+				return ['type'=>'error', 'msg'=>'微信身份保存失败，请重新扫码'];
+			}
+
+			$cookieName = 'jeepay_cashier_'.substr(hash('sha256', $tradeNo), 0, 16);
+			$cookieToken = self::cashierSignature(
+				'identity', $tradeNo, $request['expires'], $request['domain'], $buyer
+			);
+			$cookieOptions = [
+				'expires' => $request['expires'],
+				'path' => '/',
+				'secure' => function_exists('is_https') && is_https(),
+				'httponly' => true,
+				'samesite' => 'Lax',
+			];
+			if(!setcookie($cookieName, $cookieToken, $cookieOptions)){
+				return ['type'=>'error', 'msg'=>'微信身份确认失败，请重新扫描收银台二维码'];
+			}
+
+			$payQuery = http_build_query([
+				'cashier' => 'pay',
+				'expires' => $request['expires'],
+				'token' => $_GET['token'],
+				'ajax' => '1',
+			], '', '&', PHP_QUERY_RFC3986);
+			$jsapiUrl = rtrim($request['domain'], '/').'/pay/wxjspay/'
+				.rawurlencode($tradeNo).'/?'.$payQuery;
+			$order['buyer'] = $buyer;
+			return [
+				'type' => 'page',
+				'page' => 'wechat_coco',
+				'expire' => $request['expires'],
+				'data' => [
+					'cashier_stage' => 'confirm',
+					'cashier_jsapi_url' => $jsapiUrl,
+				],
+			];
+		}catch(Throwable $e){
+			return ['type'=>'error', 'msg'=>'微信身份校验失败，请重新扫描收银台二维码'];
+		}
+	}
+
+	// 确认支付时校验订单绑定身份及当前浏览器的签名 Cookie。
+	static private function cashierBuyer($tradeNo)
+	{
+		global $DB, $channel, $order;
+		$request = self::verifyCashierRequest($tradeNo);
+		if(!$request || !checkwechat() || (int)($order['status'] ?? -1) !== 0
+			|| (int)$order['channel'] !== (int)$channel['id']) return false;
+
+		$stored = $DB->getRow(
+			'SELECT buyer,status,channel FROM pre_order WHERE trade_no=:trade LIMIT 1',
+			[':trade' => $tradeNo]
+		);
+		if(!$stored || (int)$stored['status'] !== 0
+			|| (int)$stored['channel'] !== (int)$channel['id'] || empty($stored['buyer'])) return false;
+
+		$buyer = (string)$stored['buyer'];
+		$cookieName = 'jeepay_cashier_'.substr(hash('sha256', $tradeNo), 0, 16);
+		$cookie = $_COOKIE[$cookieName] ?? '';
+		$expected = self::cashierSignature(
+			'identity', $tradeNo, $request['expires'], $request['domain'], $buyer
+		);
+		return is_string($cookie) && hash_equals($expected, $cookie) ? $buyer : false;
 	}
 
 	//下单通用
@@ -260,11 +475,10 @@ class jeepay_plugin
 	//微信扫码支付
 	static public function wxpay(){
 		global $channel, $device, $mdevice, $siteurl;
-		if(in_array('1',$channel['apptype'])){
+		if(in_array('3', $channel['apptype'], true)){
+			return self::cashierPage();
+		}elseif(in_array('1',$channel['apptype'])){
 			$wayCode = 'WX_NATIVE';
-		}elseif(in_array('3',$channel['apptype'])){
-			$qrcode_url = $siteurl.'pay/wxjspay/'.TRADE_NO.'/';
-			return ['type'=>'qrcode','page'=>'wxpay_qrcode','url'=>$qrcode_url];
 		}elseif(in_array('4',$channel['apptype']) || in_array('7',$channel['apptype'])){
 			$qrcode_url = $siteurl.'pay/wxwappay/'.TRADE_NO.'/';
 			return ['type'=>'qrcode','page'=>'wxpay_qrcode','url'=>$qrcode_url];
@@ -325,31 +539,52 @@ class jeepay_plugin
 
 	//微信公众号支付
 	static public function wxjspay(){
-		global $siteurl, $channel, $order, $ordername, $conf;
+		global $siteurl, $channel, $order, $ordername, $conf, $method;
+		$tradeNo = TRADE_NO;
+		$cashierStage = $_GET['cashier'] ?? '';
+		if($cashierStage === 'scan') return self::cashierScan();
+		if($cashierStage !== '' && $cashierStage !== 'pay'){
+			return ['type'=>'error','msg'=>'收银台链接已失效，请重新发起订单'];
+		}
+		if($cashierStage === '' && (string)($_GET['d'] ?? '') !== '1'
+			&& in_array('3', $channel['apptype'], true)){
+			return self::cashierPage();
+		}
 
-		//①、获取用户openid
-		if($channel['appwxmp']>0){
-			$wxinfo = \lib\Channel::getWeixin($channel['appwxmp']);
-			if(!$wxinfo) return ['type'=>'error','msg'=>'支付通道绑定的微信公众号不存在'];
-			$openid = wechat_oauth($wxinfo);
+		if($cashierStage === 'pay'){
+			if(($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
+				|| (string)($_GET['ajax'] ?? '') !== '1'){
+				return ['type'=>'error','msg'=>'支付请求无效，请返回确认页重试'];
+			}
+			$openid = self::cashierBuyer($tradeNo);
+			if(!is_string($openid) || $openid === ''){
+				return ['type'=>'error','msg'=>'微信身份已失效，请重新扫描收银台二维码'];
+			}
 		}else{
-			if (!isset($_GET['channelUserId'])) {
-				$apiurl = $channel['appurl'].'api/channelUserId/jump';
-				$redirect_url = (is_https() ? 'https://' : 'http://').$_SERVER['HTTP_HOST'].$_SERVER['REQUEST_URI'];
-				$param = [
-					'mchNo' => $channel['appmchid'],
-					'appId' => $channel['appid'],
-					'ifCode' => 'AUTO',
-					'redirectUrl' => $redirect_url,
-					'reqTime' => self::getMillisecond(),
-					'version' => '1.0',
-					'signType' => 'MD5',
-				];
-				$param['sign'] = self::make_sign($param, $channel['appkey']);
-				$jump_url = $apiurl.'?'.http_build_query($param);
-				return ['type'=>'jump','url'=>$jump_url];
+			// 普通微信公众号入口仍按现有方式直接获取支付身份。
+			if((int)($channel['appwxmp'] ?? 0) > 0){
+				$wxinfo = \lib\Channel::getWeixin((int)$channel['appwxmp']);
+				if(!$wxinfo) return ['type'=>'error','msg'=>'支付通道绑定的微信公众号不存在'];
+				$openid = wechat_oauth($wxinfo);
 			}else{
-				$openid = $_GET['channelUserId'];
+				if (!isset($_GET['channelUserId'])) {
+					$apiurl = $channel['appurl'].'api/channelUserId/jump';
+					$redirect_url = (is_https() ? 'https://' : 'http://').$_SERVER['HTTP_HOST'].$_SERVER['REQUEST_URI'];
+					$param = [
+						'mchNo' => $channel['appmchid'],
+						'appId' => $channel['appid'],
+						'ifCode' => 'AUTO',
+						'redirectUrl' => $redirect_url,
+						'reqTime' => self::getMillisecond(),
+						'version' => '1.0',
+						'signType' => 'MD5',
+					];
+					$param['sign'] = self::make_sign($param, $channel['appkey']);
+					$jump_url = $apiurl.'?'.http_build_query($param);
+					return ['type'=>'jump','url'=>$jump_url];
+				}else{
+					$openid = $_GET['channelUserId'];
+				}
 			}
 		}
 
@@ -363,11 +598,55 @@ class jeepay_plugin
 		}catch(Exception $ex){
 			return ['type'=>'error','msg'=>'微信支付下单失败！'.$ex->getMessage()];
 		}
+
+		if($type === 'payurl'){
+			$redirectData = json_decode((string)$jsApiParameters, true);
+			$payUrl = is_array($redirectData)
+				? ($redirectData['awake_pay_url'] ?? ($redirectData['pay_url'] ?? ($redirectData['payUrl'] ?? '')))
+				: '';
+			$urlParts = is_string($payUrl) ? parse_url($payUrl) : false;
+			if(!$urlParts || !filter_var($payUrl, FILTER_VALIDATE_URL)
+				|| !in_array(strtolower($urlParts['scheme'] ?? ''), ['http', 'https'], true)
+				|| empty($urlParts['host'])){
+				return ['type'=>'error','msg'=>'Jeepay返回的微信支付链接无效'];
+			}
+			if($cashierStage === 'pay'){
+				return ['type'=>'json', 'data'=>['code'=>0, 'payurl'=>$payUrl]];
+			}
+			return ['type'=>'jump', 'url'=>$payUrl];
+		}
+		if($type !== 'wxapp'){
+			return ['type'=>'error','msg'=>'Jeepay微信下单返回了非JSAPI支付数据'];
+		}
+
+		$paymentData = json_decode((string)$jsApiParameters, true);
+		if(!is_array($paymentData)){
+			return ['type'=>'error','msg'=>'Jeepay未返回有效的微信JSAPI参数'];
+		}
+		if(empty($paymentData['appId']) && !empty($paymentData['appid'])){
+			$paymentData['appId'] = $paymentData['appid'];
+			unset($paymentData['appid']);
+		}
+		if(empty($paymentData['appId']) && (int)($channel['appwxmp'] ?? 0) > 0){
+			$wxinfo = \lib\Channel::getWeixin((int)$channel['appwxmp']);
+			$paymentData['appId'] = $wxinfo['appid'] ?? '';
+		}
+		if(empty($paymentData['appId'])){
+			return ['type'=>'error','msg'=>'Jeepay支付参数缺少微信公众号AppId，请核对通道绑定'];
+		}
+		if($cashierStage === 'pay'){
+			return [
+				'type' => 'json',
+				'data' => ['code' => 0, 'data' => $paymentData],
+			];
+		}
+		$jsApiParameters = json_encode($paymentData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+		if(!is_string($jsApiParameters)) return ['type'=>'error','msg'=>'微信JSAPI参数编码失败'];
 		
-		if($_GET['d']==1){
+		if((string)($_GET['d'] ?? '') === '1'){
 			$redirect_url='data.backurl';
 		}else{
-			$redirect_url='\'/pay/ok/'.TRADE_NO.'/\'';
+			$redirect_url='\'/pay/ok/'.$tradeNo.'/\'';
 		}
 		return ['type'=>'page','page'=>'wxpay_jspay','data'=>['jsApiParameters'=>$jsApiParameters, 'redirect_url'=>$redirect_url]];
 	}
@@ -404,7 +683,9 @@ class jeepay_plugin
 	static public function wxwappay(){
 		global $siteurl,$channel, $order, $ordername, $conf, $clientip;
 
-		if(in_array('2',$channel['apptype'])){ //H5支付
+		if(in_array('3', $channel['apptype'], true)){ //公众号支付
+			return self::cashierPage();
+		}elseif(in_array('2',$channel['apptype'])){ //H5支付
 			try{
 				list($type,$jump_url) = self::addOrder('WX_H5');
 				return ['type'=>'jump','url'=>$jump_url];
@@ -427,9 +708,6 @@ class jeepay_plugin
 				return ['type'=>'error','msg'=>$e->getMessage()];
 			}
 			return ['type'=>'scheme','page'=>'wxpay_mini','url'=>$code_url];
-		}elseif(in_array('3',$channel['apptype'])){ //公众号支付
-			$code_url = $siteurl.'pay/wxjspay/'.TRADE_NO.'/';
-			return ['type'=>'qrcode','page'=>'wxpay_wap','url'=>$code_url];
 		}else{
 			return self::wxpay();
 		}
