@@ -1,0 +1,26 @@
+-- 支付限额拦截明细
+CREATE TABLE IF NOT EXISTS `pre_paylimit_log` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `limit_type` tinyint(1) unsigned NOT NULL,
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `trade_no` char(19) DEFAULT NULL,
+  `out_trade_no` varchar(150) DEFAULT NULL,
+  `ip` varchar(45) DEFAULT NULL,
+  `buyer` varchar(128) DEFAULT NULL,
+  `domain` varchar(255) DEFAULT NULL,
+  `order_money` decimal(12,2) DEFAULT NULL,
+  `used_count` int(11) unsigned DEFAULT NULL,
+  `limit_count` int(11) unsigned DEFAULT NULL,
+  `used_amount` decimal(12,2) DEFAULT NULL,
+  `limit_amount` decimal(12,2) DEFAULT NULL,
+  `source` varchar(32) NOT NULL DEFAULT '',
+  `reason` varchar(100) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `created_at` (`created_at`),
+  KEY `limit_type_created` (`limit_type`,`created_at`),
+  KEY `uid_created` (`uid`,`created_at`),
+  KEY `trade_no` (`trade_no`),
+  KEY `ip_created` (`ip`,`created_at`),
+  KEY `buyer_created` (`buyer`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;

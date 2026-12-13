@@ -264,6 +264,108 @@ case 'riskList':
 	exit(json_encode(['total'=>$total, 'rows'=>$list]));
 break;
 
+case 'payLimitDeleteSelected':
+	if(($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'){
+		exit(json_encode(['code'=>-1, 'msg'=>'请求方式错误']));
+	}
+	$selectedIds = $_POST['ids'] ?? null;
+	if(!is_array($selectedIds) || count($selectedIds) === 0 || count($selectedIds) > 500){
+		exit(json_encode(['code'=>-1, 'msg'=>'请选择有效的记录']));
+	}
+
+	$ids = [];
+	foreach($selectedIds as $selectedId){
+		if(!is_scalar($selectedId)){
+			exit(json_encode(['code'=>-1, 'msg'=>'记录编号无效']));
+		}
+		$id = (string)$selectedId;
+		if(!ctype_digit($id) || trim($id, '0') === ''){
+			exit(json_encode(['code'=>-1, 'msg'=>'记录编号无效']));
+		}
+		$ids[$id] = $id;
+	}
+
+	$placeholders = [];
+	$params = [];
+	foreach(array_values($ids) as $index => $id){
+		$placeholder = ':id'.$index;
+		$placeholders[] = $placeholder;
+		$params[$placeholder] = $id;
+	}
+	$deleted = $DB->exec(
+		'DELETE FROM pre_paylimit_log WHERE id IN ('.implode(',', $placeholders).')',
+		$params
+	);
+	if($deleted === false){
+		exit(json_encode(['code'=>-1, 'msg'=>'删除支付限制记录失败']));
+	}
+	$message = $deleted > 0 ? '成功删除'.$deleted.'条记录' : '所选记录已不存在';
+	exit(json_encode(['code'=>0, 'msg'=>$message, 'deleted'=>$deleted]));
+break;
+
+case 'payLimitList':
+	$conditions = ['1=1'];
+	$params = [];
+	$limitType = $_POST['limit_type'] ?? '';
+	if($limitType !== ''){
+		if(!is_string($limitType) || !ctype_digit($limitType)
+			|| !in_array((int)$limitType, [1, 2, 3], true)){
+			exit(json_encode(['code'=>-1, 'msg'=>'拦截类型参数错误']));
+		}
+		$conditions[] = 'limit_type=:limit_type';
+		$params[':limit_type'] = (int)$limitType;
+	}
+
+	$uid = $_POST['uid'] ?? '';
+	if($uid !== ''){
+		if(!is_string($uid) || !ctype_digit($uid)){
+			exit(json_encode(['code'=>-1, 'msg'=>'商户号格式错误']));
+		}
+		$conditions[] = 'uid=:uid';
+		$params[':uid'] = (int)$uid;
+	}
+
+	$searchColumns = [
+		'trade_no', 'out_trade_no', 'ip', 'buyer', 'domain', 'source',
+	];
+	$column = $_POST['column'] ?? '';
+	$value = $_POST['value'] ?? '';
+	if($value !== ''){
+		if(!is_string($value) || !in_array($column, $searchColumns, true)){
+			exit(json_encode(['code'=>-1, 'msg'=>'搜索条件错误']));
+		}
+		$conditions[] = "`{$column}` LIKE :search_value";
+		$params[':search_value'] = '%'.$value.'%';
+	}
+
+	$dateFields = ['starttime' => '>=', 'endtime' => '<='];
+	foreach($dateFields as $field => $operator){
+		$date = $_POST[$field] ?? '';
+		if($date === '') continue;
+		if(!is_string($date) || !preg_match('/^([0-9]{4})-([0-9]{2})-([0-9]{2})$/', $date, $parts)
+			|| !checkdate((int)$parts[2], (int)$parts[3], (int)$parts[1])){
+			exit(json_encode(['code'=>-1, 'msg'=>'日期格式错误']));
+		}
+		$conditions[] = 'created_at'.$operator.':'.$field;
+		$params[':'.$field] = $field === 'starttime' ? $date.' 00:00:00' : $date.' 23:59:59';
+	}
+
+	$where = implode(' AND ', $conditions);
+	$offset = max(0, (int)($_POST['offset'] ?? 0));
+	$limit = (int)($_POST['limit'] ?? 30);
+	$limit = min(100, max(1, $limit));
+	$total = $DB->getColumn(
+		"SELECT COUNT(*) FROM pre_paylimit_log WHERE {$where}",
+		$params
+	);
+	$rows = $DB->getAll(
+		"SELECT * FROM pre_paylimit_log WHERE {$where}
+		 ORDER BY id DESC LIMIT {$offset},{$limit}",
+		$params
+	);
+	exit(json_encode(['total'=>$total, 'rows'=>$rows]));
+break;
+
 case 'setStatus': //改变订单状态
 	$trade_no=daddslashes(trim($_GET['trade_no']));
 	$status=is_numeric($_GET['status'])?intval($_GET['status']):exit('{"code":200}');

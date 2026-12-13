@@ -122,6 +122,18 @@ class Pay
         if($conf['pay_iplimit'] > 0 && (empty($conf['pay_iplimit_white']) || strpos($conf['pay_iplimit_white'], $clientip)===false)){
             $ipcount = $DB->getColumn("select count(*) from pre_order where `ip`=:ip and `date`='".date('Y-m-d')."' and status>0", ['ip'=>$clientip]);
             if($ipcount >= $conf['pay_iplimit']){
+                record_paylimit_block([
+                    'limit_type' => 1,
+                    'uid' => $pid,
+                    'out_trade_no' => $out_trade_no,
+                    'ip' => $clientip,
+                    'domain' => $domain ?? '',
+                    'order_money' => $money,
+                    'used_count' => $ipcount,
+                    'limit_count' => $conf['pay_iplimit'],
+                    'source' => 'api_create',
+                    'reason' => 'IP当日成功支付笔数达到上限',
+                ]);
                 sysmsg('你今天已无法再发起支付，请明天再试');
             }
         }
@@ -392,6 +404,18 @@ class Pay
         if($conf['pay_iplimit'] > 0 && (empty($conf['pay_iplimit_white']) || strpos($conf['pay_iplimit_white'], $clientip)===false)){
             $ipcount = $DB->getColumn("select count(*) from pre_order where `ip`=:ip and `date`='".date('Y-m-d')."' and status>0", ['ip'=>$clientip]);
             if($ipcount >= $conf['pay_iplimit']){
+                record_paylimit_block([
+                    'limit_type' => 1,
+                    'uid' => $pid,
+                    'out_trade_no' => $out_trade_no,
+                    'ip' => $clientip,
+                    'domain' => $domain ?? '',
+                    'order_money' => $money,
+                    'used_count' => $ipcount,
+                    'limit_count' => $conf['pay_iplimit'],
+                    'source' => 'api_mapi',
+                    'reason' => 'IP当日成功支付笔数达到上限',
+                ]);
                 echojsonmsg('你今天已无法再发起支付，请明天再试');
             }
         }

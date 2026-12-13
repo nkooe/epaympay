@@ -429,6 +429,32 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
     var loading = document.getElementById('wechat-cashier-qr-loading');
     var expired = document.getElementById('wechat-cashier-qr-expired');
     var countdown = document.getElementById('wechat-cashier-countdown');
+    var tradeNo = <?php echo json_encode(
+        (string)$tradeNo,
+        JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+    ); ?>;
+
+    // 查询系统订单状态，支付成功后跳转到系统返回页。
+    function pollOrderStatus() {
+        jQuery.ajax({
+            url: '/getshop.php',
+            dataType: 'json',
+            cache: false,
+            data: {type: 'wxpay', trade_no: tradeNo},
+            success: function (result) {
+                if (result && Number(result.code) === 1 && result.backurl) {
+                    window.location.replace(result.backurl);
+                    return;
+                }
+                window.setTimeout(pollOrderStatus, 2000);
+            },
+            error: function () {
+                window.setTimeout(pollOrderStatus, 3000);
+            }
+        });
+    }
+
+    window.setTimeout(pollOrderStatus, 2000);
 
     function showExpired() {
         expired.classList.add('is-visible');

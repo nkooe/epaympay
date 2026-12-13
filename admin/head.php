@@ -49,7 +49,9 @@ if($admin_cdnpublic==1){
           <li class="<?php echo checkIfActive('index,')?>">
             <a href="./"><i class="fa fa-home"></i> 平台首页</a>
           </li>
-          <li class="<?php echo checkIfActive('order,refundorder,export,ps_receiver,ps_order,buyerstat,blacklist')?>">
+          <li class="<?php echo checkIfActive(
+              'order,refundorder,export,ps_receiver,ps_order,buyerstat,blacklist,paylimit'
+          )?>">
             <a href="#" class="dropdown-toggle" data-toggle="dropdown"><i class="fa fa-list"></i> 收款订单<b class="caret"></b></a>
             <ul class="dropdown-menu">
               <li><a href="./order.php">订单管理</a></li>
@@ -57,6 +59,7 @@ if($admin_cdnpublic==1){
               <li><a href="./export.php">导出订单</a><li>
               <li><a href="./buyerstat.php">支付用户统计</a></li>
               <li><a href="./blacklist.php">黑名单管理</a></li>
+              <li><a href="./paylimit.php">支付限制记录</a></li>
               <li role="separator" class="divider"></li>
               <li><a href="./ps_receiver.php">分账规则</a><li>
               <li><a href="./ps_order.php">分账记录</a><li>

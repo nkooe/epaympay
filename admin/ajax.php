@@ -141,6 +141,16 @@ case 'saveOrdernameAmountRules':
 	exit(json_encode(['code'=>0,'rules'=>$valid_rules]));
 break;
 case 'set':
+	if(isset($_POST['cashierurl'])){
+		if(!is_string($_POST['cashierurl'])){
+			exit(json_encode(['code'=>-1,'msg'=>'收银台域名格式错误']));
+		}
+		$cashier_domains = parse_cashier_domains($_POST['cashierurl']);
+		if($cashier_domains===null){
+			exit(json_encode(['code'=>-1,'msg'=>'收银台域名格式错误，请用 | 分隔完整域名']));
+		}
+		$_POST['cashierurl'] = implode('|', $cashier_domains);
+	}
 	if(isset($_POST['localurl'])){
 		if(!empty($_POST['localurl']) && (substr($_POST['localurl'],0,4)!='http' || substr($_POST['localurl'],-1)!='/'))exit('{"code":-1,"msg":"回调专用网址格式错误"}');
 	}

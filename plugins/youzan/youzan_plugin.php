@@ -104,11 +104,13 @@ class youzan_plugin
         return ($createdAt !== false ? $createdAt : time()) + 1800;
     }
 
-    private static function cashierToken($tradeNo, $expiresAt)
+    private static function cashierToken($tradeNo, $expiresAt, $cashierDomain)
     {
         global $order;
         if (!defined('SYS_KEY')) throw new Exception('系统签名密钥未加载');
-        return hash_hmac('sha256', $tradeNo . '|' . (int)$order['channel'] . '|' . (int)$expiresAt, SYS_KEY);
+        $data = $tradeNo . '|' . (int)$order['channel'] . '|' . (int)$expiresAt;
+        $data .= '|' . $cashierDomain;
+        return hash_hmac('sha256', $data, SYS_KEY);
     }
 
     private static function cashierIdentityCookieName($tradeNo)
@@ -116,15 +118,13 @@ class youzan_plugin
         return 'youzan_cashier_' . substr(hash('sha256', $tradeNo), 0, 16);
     }
 
-    private static function cashierIdentityToken($tradeNo, $expiresAt, $openid)
+    private static function cashierIdentityToken($tradeNo, $expiresAt, $openid, $cashierDomain)
     {
         global $order;
         if (!defined('SYS_KEY')) throw new Exception('系统签名密钥未加载');
-        return hash_hmac(
-            'sha256',
-            $tradeNo . '|' . (int)$order['channel'] . '|' . (int)$expiresAt . '|' . $openid,
-            SYS_KEY
-        );
+        $data = $tradeNo . '|' . (int)$order['channel'] . '|' . (int)$expiresAt;
+        $data .= '|' . $openid . '|' . $cashierDomain;
+        return hash_hmac('sha256', $data, SYS_KEY);
     }
 
     private static function verifyCashierRequest($tradeNo)
@@ -134,19 +134,26 @@ class youzan_plugin
         if (!is_string($token) || $token === '' || !is_scalar($expiresAt)
             || !ctype_digit((string)$expiresAt)) return false;
         $expiresAt = (int)$expiresAt;
-        return $expiresAt > time() && $expiresAt <= self::cashierExpiresAt()
-            && hash_equals(self::cashierToken($tradeNo, $expiresAt), $token);
+        if ($expiresAt <= time() || $expiresAt > self::cashierExpiresAt()) return false;
+        try {
+            $cashierDomain = select_cashier_domain($tradeNo, $expiresAt);
+            return hash_equals(self::cashierToken($tradeNo, $expiresAt, $cashierDomain), $token)
+                && hash_equals($cashierDomain, self::currentCashierDomain());
+        } catch (Throwable $e) {
+            return false;
+        }
     }
 
-    private static function cashierEntryUrl($tradeNo)
+    private static function cashierEntryUrl($tradeNo, $cashierDomain)
     {
         $expiresAt = self::cashierExpiresAt();
         $query = http_build_query([
             'cashier' => '1',
             'expires' => $expiresAt,
-            'token' => self::cashierToken($tradeNo, $expiresAt),
+            'token' => self::cashierToken($tradeNo, $expiresAt, $cashierDomain),
         ], '', '&', PHP_QUERY_RFC3986);
-        return self::siteUrl('pay/oauth/' . rawurlencode($tradeNo) . '/?' . $query);
+        $path = 'pay/oauth/' . rawurlencode($tradeNo) . '/?' . $query;
+        return self::siteUrl($path, $cashierDomain);
     }
 
     private static function customerServiceUrl($tradeNo, $entryUrl)
@@ -175,7 +182,12 @@ class youzan_plugin
     private static function cashierPage()
     {
         global $channel, $order;
-        if ((int)($order['status'] ?? -1) !== 0) {
+        $orderStatus = (int)($order['status'] ?? -1);
+        if ($orderStatus === 1) {
+            $callback = creat_callback($order);
+            return ['type' => 'return', 'url' => $callback['return']];
+        }
+        if ($orderStatus !== 0) {
             return ['type' => 'error', 'msg' => '订单已完成，请勿重复支付'];
         }
         if (self::cashierExpiresAt() <= time()) {
@@ -185,7 +197,12 @@ class youzan_plugin
             return ['type' => 'error', 'msg' => '当前有赞通道未配置微信扫码所需的公众号'];
         }
         $tradeNo = self::getTradeNo();
-        $entryUrl = self::cashierEntryUrl($tradeNo);
+        try {
+            $cashierDomain = select_cashier_domain($tradeNo, self::cashierExpiresAt());
+        } catch (Throwable $e) {
+            return ['type' => 'error', 'msg' => '收银台域名配置无效或暂时无法分配'];
+        }
+        $entryUrl = self::cashierEntryUrl($tradeNo, $cashierDomain);
         // 共用页面只负责展示，有赞身份和支付流程仍由当前插件处理。
         return [
             'type' => 'page',
@@ -215,6 +232,7 @@ class youzan_plugin
             return ['type' => 'error', 'msg' => '当前有赞通道未配置微信扫码所需的公众号'];
         }
         try {
+            $cashierDomain = select_cashier_domain($tradeNo, (int)$_GET['expires']);
             // 扫码后静默取用户标识，并在显示确认页前写入订单。
             $openid = wechat_oauth($wxInfo);
             if (!is_string($openid) || $openid === '') throw new RuntimeException('微信身份获取失败');
@@ -255,7 +273,12 @@ class youzan_plugin
             ];
             if (!setcookie(
                 $cookieName,
-                self::cashierIdentityToken($tradeNo, (int)$_GET['expires'], $openid),
+                self::cashierIdentityToken(
+                    $tradeNo,
+                    (int)$_GET['expires'],
+                    $openid,
+                    $cashierDomain
+                ),
                 $cookieOptions
             )) {
                 return ['type' => 'error', 'msg' => '微信身份确认失败，请重新扫码'];
@@ -273,7 +296,8 @@ class youzan_plugin
                 'data' => [
                     'cashier_stage' => 'confirm',
                     'cashier_submit_url' => self::siteUrl(
-                        'pay/wxjspay/' . rawurlencode($tradeNo) . '/?' . $query
+                        'pay/wxjspay/' . rawurlencode($tradeNo) . '/?' . $query,
+                        $cashierDomain
                     ),
                 ],
             ];
@@ -282,15 +306,27 @@ class youzan_plugin
         }
     }
 
-    private static function siteUrl($path)
+    private static function siteUrl($path, $base = null)
     {
         global $conf;
-        $base = isset($conf['localurl']) ? trim((string)$conf['localurl']) : '';
-        if ($base === '') {
-            $https = function_exists('is_https') && is_https();
-            $base = ($https ? 'https://' : 'http://') . ($_SERVER['HTTP_HOST'] ?? 'localhost') . '/';
+        if ($base === null) {
+            $base = isset($conf['localurl']) ? trim((string)$conf['localurl']) : '';
+            if ($base === '') {
+                $https = function_exists('is_https') && is_https();
+                $base = ($https ? 'https://' : 'http://')
+                    . ($_SERVER['HTTP_HOST'] ?? 'localhost') . '/';
+            }
         }
         return rtrim($base, '/') . '/' . ltrim($path, '/');
+    }
+
+    private static function currentCashierDomain()
+    {
+        $scheme = function_exists('is_https') && is_https() ? 'https' : 'http';
+        $host = isset($_SERVER['HTTP_HOST']) ? trim((string)$_SERVER['HTTP_HOST']) : '';
+        $domains = parse_cashier_domains($scheme . '://' . $host . '/');
+        if (!$domains) throw new Exception('当前收银台域名无效');
+        return $domains[0];
     }
 
     private static function notifyUrl($path)
@@ -508,6 +544,7 @@ class youzan_plugin
             if (!self::verifyCashierRequest($tradeNo) || !checkwechat()) {
                 return ['type' => 'error', 'msg' => '请重新扫描收银台二维码'];
             }
+            $cashierDomain = select_cashier_domain($tradeNo, (int)$_GET['expires']);
             $stored = $DB->getRow(
                 'SELECT buyer,status,channel FROM pre_order WHERE trade_no=:trade LIMIT 1',
                 [':trade' => $tradeNo]
@@ -520,7 +557,12 @@ class youzan_plugin
             $cookieName = self::cashierIdentityCookieName($tradeNo);
             $identityCookie = $_COOKIE[$cookieName] ?? '';
             if (!is_string($identityCookie) || !hash_equals(
-                self::cashierIdentityToken($tradeNo, (int)$_GET['expires'], (string)$stored['buyer']),
+                self::cashierIdentityToken(
+                    $tradeNo,
+                    (int)$_GET['expires'],
+                    (string)$stored['buyer'],
+                    $cashierDomain
+                ),
                 $identityCookie
             )) {
                 return ['type' => 'error', 'msg' => '微信身份已失效，请重新扫描收银台二维码'];

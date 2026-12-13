@@ -482,6 +482,114 @@ function getSetting($k, $force = false){
 	$cache = $CACHE->get($k);
 	return $cache[$k];
 }
+
+// 解析收银台域名配置并按输入顺序去重。
+function parse_cashier_domains($value){
+	if(!is_string($value)) return null;
+	$value = trim($value);
+	if($value === '') return [];
+
+	$domains = [];
+	foreach(explode('|', $value) as $item){
+		$item = trim($item);
+		$parts = parse_url($item);
+		if($item === '' || !filter_var($item, FILTER_VALIDATE_URL) || !$parts){
+			return null;
+		}
+		$scheme = strtolower($parts['scheme'] ?? '');
+		$host = strtolower($parts['host'] ?? '');
+		$path = $parts['path'] ?? '';
+		if(!in_array($scheme, ['http', 'https'], true) || $host === ''
+			|| !in_array($path, ['', '/'], true)
+			|| isset($parts['user']) || isset($parts['pass'])
+			|| isset($parts['query']) || isset($parts['fragment'])){
+			return null;
+		}
+
+		$unwrappedHost = trim($host, '[]');
+		$isIp = filter_var($unwrappedHost, FILTER_VALIDATE_IP) !== false;
+		$isDomain = filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false;
+		if(!$isIp && !$isDomain) return null;
+
+		$port = isset($parts['port']) ? (int)$parts['port'] : null;
+		if($port !== null && ($port < 1 || $port > 65535)) return null;
+		if(($scheme === 'https' && $port === 443) || ($scheme === 'http' && $port === 80)){
+			$port = null;
+		}
+		if(filter_var($unwrappedHost, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)){
+			$host = '['.$unwrappedHost.']';
+		}
+		$domain = $scheme.'://'.$host.($port !== null ? ':'.$port : '').'/';
+		if(!in_array($domain, $domains, true)) $domains[] = $domain;
+	}
+	return $domains;
+}
+
+// 给同一订单固定收银台域名，并用数据库锁保证多个请求按顺序轮换。
+function select_cashier_domain($tradeNo, $expiresAt){
+	global $DB, $CACHE, $conf, $siteurl;
+	$assignmentKey = 'cashier_'.substr(hash('sha256', (string)$tradeNo), 0, 24);
+	$readAssignment = static function() use ($DB, $assignmentKey){
+		$row = $DB->getRow(
+			'SELECT v,expire FROM pre_cache WHERE k=:key LIMIT 1',
+			[':key' => $assignmentKey]
+		);
+		if(!$row || ((int)$row['expire'] > 0 && (int)$row['expire'] <= time())) return null;
+		$domains = parse_cashier_domains((string)$row['v']);
+		return is_array($domains) && count($domains) === 1 ? $domains[0] : null;
+	};
+	$assignedDomain = $readAssignment();
+	if($assignedDomain !== null) return $assignedDomain;
+	$domains = parse_cashier_domains($conf['cashierurl'] ?? '');
+	if($domains === null) throw new Exception('收银台域名配置格式错误');
+	if(!$domains){
+		$currentUrl = isset($siteurl) ? (string)$siteurl : '';
+		if($currentUrl === ''){
+			$scheme = function_exists('is_https') && is_https() ? 'https' : 'http';
+			$currentUrl = $scheme.'://'.($_SERVER['HTTP_HOST'] ?? 'localhost').'/';
+		}
+		$currentDomains = parse_cashier_domains($currentUrl);
+		if(!$currentDomains) throw new Exception('当前页面域名格式错误');
+		return $currentDomains[0];
+	}
+
+	$lockName = 'cashier_domain_rotation';
+	if((int)$DB->getColumn('SELECT GET_LOCK(:name, 5)', [':name' => $lockName]) !== 1){
+		throw new Exception('收银台域名分配繁忙，请重试');
+	}
+	try{
+		$assignedDomain = $readAssignment();
+		if($assignedDomain !== null) return $assignedDomain;
+
+		$cursor = $DB->getColumn(
+			'SELECT v FROM pre_cache WHERE k=:key LIMIT 1',
+			[':key' => 'cashier_domain_cursor']
+		);
+		$cursor = is_string($cursor) && ctype_digit($cursor) ? (int)$cursor : 0;
+		$domainCount = count($domains);
+		$selectedDomain = $domains[$cursor % $domainCount];
+		$nextCursor = (string)(($cursor + 1) % $domainCount);
+		$ttl = max(1, (int)$expiresAt - time());
+		$saved = $DB->transaction(static function() use (
+			$CACHE,
+			$assignmentKey,
+			$selectedDomain,
+			$nextCursor,
+			$ttl
+		){
+			if($CACHE->save($assignmentKey, $selectedDomain, $ttl) === false) return false;
+			if($CACHE->save('cashier_domain_cursor', $nextCursor) === false) return false;
+			return true;
+		});
+		if($saved !== true){
+			throw new Exception('收银台域名分配保存失败');
+		}
+		return $selectedDomain;
+	}finally{
+		$DB->getColumn('SELECT RELEASE_LOCK(:name)', [':name' => $lockName]);
+	}
+}
+
 function saveSetting($k, $v){
 	global $DB;
 	return $DB->exec("REPLACE INTO pre_config SET v=:v,k=:k", [':v'=>$v, ':k'=>$k]);
@@ -571,22 +679,90 @@ function do_notify($url){
 	}
 }
 
+// 保存由支付频率或账号金额限制触发的拦截信息。
+function record_paylimit_block(array $record){
+	global $DB;
+	$data = [
+		'limit_type' => (int)($record['limit_type'] ?? 0),
+		'uid' => (int)($record['uid'] ?? 0),
+		'trade_no' => $record['trade_no'] ?? null,
+		'out_trade_no' => $record['out_trade_no'] ?? null,
+		'ip' => $record['ip'] ?? null,
+		'buyer' => $record['buyer'] ?? null,
+		'domain' => $record['domain'] ?? null,
+		'order_money' => $record['order_money'] ?? null,
+		'used_count' => $record['used_count'] ?? null,
+		'limit_count' => $record['limit_count'] ?? null,
+		'used_amount' => $record['used_amount'] ?? null,
+		'limit_amount' => $record['limit_amount'] ?? null,
+		'source' => substr((string)($record['source'] ?? ''), 0, 32),
+		'reason' => substr((string)($record['reason'] ?? ''), 0, 100),
+		'created_at' => 'NOW()',
+	];
+
+	try{
+		if($DB->insert('paylimit_log', $data) === false){
+			error_log('支付限制记录写入失败：'.$DB->error());
+		}
+	}catch(Throwable $e){
+		error_log('支付限制记录写入失败：'.$e->getMessage());
+	}
+}
+
 function checkBlockUser($openid, $trade_no){
-	global $DB, $conf;
+	global $DB, $conf, $order, $channel;
+	$orderInfo = is_array($order ?? null) ? $order : [];
+	$channelInfo = is_array($channel ?? null) ? $channel : [];
 	$DB->update('order', ['buyer'=>$openid], ['trade_no'=>$trade_no]);
 	$black = $DB->find('blacklist', '*', ['type'=>0, 'content'=>$openid], null, 1);
 	if($black){
 		return ['type'=>'error','msg'=>'系统异常无法完成付款'];
 	}
 	if($conf['pay_userlimit'] > 0){
-		$usercount = $DB->getColumn("select count(*) from pre_order where `buyer`=:buyer and `date`='".date('Y-m-d')."' and status>0", [':buyer'=>$openid]);
+		$usercount = $DB->getColumn(
+			"SELECT COUNT(*) FROM pre_order WHERE buyer=:buyer
+			 AND date='".date('Y-m-d')."' AND status>0",
+			[':buyer' => $openid]
+		);
 		if($usercount >= $conf['pay_userlimit']){
+			record_paylimit_block([
+				'limit_type' => 2,
+				'uid' => $orderInfo['uid'] ?? 0,
+				'trade_no' => $trade_no,
+				'out_trade_no' => $orderInfo['out_trade_no'] ?? '',
+				'ip' => $orderInfo['ip'] ?? '',
+				'buyer' => $openid,
+				'domain' => $orderInfo['domain'] ?? '',
+				'order_money' => $orderInfo['realmoney'] ?? ($orderInfo['money'] ?? null),
+				'used_count' => $usercount,
+				'limit_count' => $conf['pay_userlimit'],
+				'source' => $channelInfo['plugin'] ?? 'payment_plugin',
+				'reason' => '支付账号当日成功支付笔数达到上限',
+			]);
 			return ['type'=>'error','msg'=>'你今天已无法再发起支付，请明天再试'];
 		}
 	}
 	if($conf['pay_daymoney'] > 0){
-		$daymoney = $DB->getColumn("select sum(realmoney) from pre_order where `buyer`=:buyer and `date`='".date('Y-m-d')."' and status>0", [':buyer'=>$openid]);
+		$daymoney = $DB->getColumn(
+			"SELECT SUM(realmoney) FROM pre_order WHERE buyer=:buyer
+			 AND date='".date('Y-m-d')."' AND status>0",
+			[':buyer' => $openid]
+		);
 		if($daymoney >= $conf['pay_daymoney']){
+			record_paylimit_block([
+				'limit_type' => 3,
+				'uid' => $orderInfo['uid'] ?? 0,
+				'trade_no' => $trade_no,
+				'out_trade_no' => $orderInfo['out_trade_no'] ?? '',
+				'ip' => $orderInfo['ip'] ?? '',
+				'buyer' => $openid,
+				'domain' => $orderInfo['domain'] ?? '',
+				'order_money' => $orderInfo['realmoney'] ?? ($orderInfo['money'] ?? null),
+				'used_amount' => $daymoney,
+				'limit_amount' => $conf['pay_daymoney'],
+				'source' => $channelInfo['plugin'] ?? 'payment_plugin',
+				'reason' => '支付账号当日成功支付金额达到上限',
+			]);
 			return ['type'=>'error','msg'=>'你今天已累积支付金额超过'.$conf['pay_daymoney'].'元，请明天再试'];
 		}
 	}

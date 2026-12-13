@@ -49,6 +49,16 @@ if($mod=='site'){
 	  <div class="col-sm-10"><input type="text" name="localurl" value="<?php echo $conf['localurl']; ?>" class="form-control" placeholder="留空则与本站网址一致"/><font color="green">必须以http://或https://开头，以/结尾，填错会导致订单无法回调</font></div>
 	</div><br/>
 	<div class="form-group">
+	  <label class="col-sm-2 control-label">收银台域名</label>
+	  <div class="col-sm-10">
+	    <input type="text" name="cashierurl"
+	           value="<?php echo htmlspecialchars((string)($conf['cashierurl'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
+	           class="form-control"
+	           placeholder="https://pay-a.example.com/|https://pay-b.example.com/"/>
+	    <font color="green">仅用于扫码中转页面，多个域名用 | 分隔并按顺序轮换；留空时使用当前页面域名</font>
+	  </div>
+	</div><br/>
+	<div class="form-group">
 	  <label class="col-sm-2 control-label">用户对接网址</label>
 	  <div class="col-sm-10"><input type="text" name="apiurl" value="<?php echo $conf['apiurl']; ?>" class="form-control" placeholder="留空则与本站网址一致"/><font color="green">用户中心显示的支付对接地址，留空则与本站网址一致</font></div>
 	</div><br/>
@@ -2134,6 +2144,18 @@ function saveSetting(obj){
 	}
 	if($("input[name='localurl']").length>0 && $("input[name='localurl']").val()!=''){
 		checkURL("input[name='localurl']");
+	}
+	if($("input[name='cashierurl']").length>0){
+		var domains = $("input[name='cashierurl']").val().split('|');
+		for(var i=0;i<domains.length;i++){
+			var domain = $.trim(domains[i]);
+			if(domain!=='' && !/^https?:\/\/[^\s/]+\/$/i.test(domain)){
+				var message = '收银台域名格式错误，请填写 http:// 或 https:// 开头';
+				message += '、以 / 结尾且不含路径的域名';
+				layer.alert(message);
+				return false;
+			}
+		}
 	}
 	var ii = layer.load(2, {shade:[0.1,'#fff']});
 	$.ajax({
