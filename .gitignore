@@ -1,6 +1,9 @@
 # Generated release packages
 /epaympay*.zip
 
+# Local server connection details
+/7777_connect_config.json
+
 # Per-install state
 /install/install.lock
 /assets/uploads/*

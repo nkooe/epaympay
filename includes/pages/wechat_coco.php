@@ -353,6 +353,17 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
                             <span>请返回重新发起订单</span>
                         </div>
                     </div>
+                    <?php if (!empty($cashier_wechat_jump_url)) { ?>
+                    <a class="wechat-cashier-pay-button" id="wechat-cashier-wechat-button"
+                       href="<?php echo $escape($cashier_wechat_jump_url); ?>">
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path d="M12 3v12m0 0 4-4m-4 4-4-4M5 14v4a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-4"
+                                  stroke="currentColor" stroke-width="1.8"
+                                  stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                        跳转微信
+                    </a>
+                    <?php } ?>
                     <p class="wechat-cashier-scan-hint">
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                             <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3
@@ -361,7 +372,9 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
                                   stroke-linecap="round"/>
                             <path d="M8 8h3v3H8zM14 8h2v2h-2zM8 14h2v2H8zM13 13h3v3h-3z" fill="currentColor"/>
                         </svg>
-                        扫码后进入订单确认页
+                        <?php echo !empty($cashier_wechat_jump_url)
+                            ? '扫码或点击按钮进入微信支付'
+                            : '扫码后进入订单确认页'; ?>
                     </p>
                     <p class="wechat-cashier-countdown" id="wechat-cashier-countdown" aria-live="polite"></p>
                     <?php } ?>
@@ -407,7 +420,7 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
                         </svg>
                         立即支付
                     </a>
-                    <p class="wechat-cashier-pay-note">点击后将进入微信支付</p>
+                    <p class="wechat-cashier-pay-note">点击后将跳转到支付收银台</p>
                     <?php } elseif ($isConfirmPage) { ?>
                     <p class="wechat-cashier-pay-note" role="alert">支付链接不可用，请返回收银台重新扫码</p>
                     <?php } elseif (!empty($cashier_service_url)) { ?>
@@ -568,13 +581,14 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
     function showExpired() {
         expired.classList.add('is-visible');
         countdown.textContent = '订单有效时间已结束';
-        var serviceButton = document.getElementById('wechat-cashier-service-button');
-        if (serviceButton) {
-            serviceButton.setAttribute('aria-disabled', 'true');
-            serviceButton.removeAttribute('href');
-            serviceButton.style.opacity = '.55';
-            serviceButton.style.pointerEvents = 'none';
-        }
+        ['wechat-cashier-service-button', 'wechat-cashier-wechat-button'].forEach(function (id) {
+            var button = document.getElementById(id);
+            if (!button) return;
+            button.setAttribute('aria-disabled', 'true');
+            button.removeAttribute('href');
+            button.style.opacity = '.55';
+            button.style.pointerEvents = 'none';
+        });
     }
 
     if (entryUrl && window.jQuery && jQuery.fn.qrcode) {
