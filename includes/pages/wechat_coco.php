@@ -564,7 +564,6 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
     if (wechatButton && wechatJumpUrl) {
         wechatButton.addEventListener('click', function () {
             if (wechatButton.disabled) return;
-            wechatButton.disabled = true;
             window.location.assign(wechatJumpUrl);
         });
     }

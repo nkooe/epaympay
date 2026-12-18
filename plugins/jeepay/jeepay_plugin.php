@@ -115,7 +115,7 @@ class jeepay_plugin
 		return (float)sprintf('%.0f', (floatval($s1) + floatval($s2)) * 1000);
 	}
 
-	// 扫码后先获取并保存用户身份，再请求 WX_LITE 生成支付链接供确认页按钮直达。
+	// 收银台入口有效期与订单创建时间绑定。
 	static private function cashierExpiresAt()
 	{
 		global $order;
@@ -133,16 +133,13 @@ class jeepay_plugin
 		return hash_hmac('sha256', $payload, SYS_KEY);
 	}
 
-	static private function cashierEntryUrl($tradeNo, $expiresAt, $domain, $jumpToWechat = false)
+	static private function cashierEntryUrl($tradeNo, $expiresAt, $domain)
 	{
-		$purpose = $jumpToWechat ? 'entry_wechat' : 'entry';
-		$parameters = [
+		$query = http_build_query([
 			'cashier' => 'scan',
 			'expires' => $expiresAt,
-			'token' => self::cashierSignature($purpose, $tradeNo, $expiresAt, $domain),
-		];
-		if($jumpToWechat) $parameters['wechat_jump'] = '1';
-		$query = http_build_query($parameters, '', '&', PHP_QUERY_RFC3986);
+			'token' => self::cashierSignature('entry', $tradeNo, $expiresAt, $domain),
+		], '', '&', PHP_QUERY_RFC3986);
 		return rtrim($domain, '/').'/pay/wxjspay/'.rawurlencode($tradeNo).'/?'.$query;
 	}
 
@@ -167,15 +164,11 @@ class jeepay_plugin
 		$currentDomains = parse_cashier_domains($scheme.'://'.$host.'/');
 		if(!$currentDomains || !hash_equals($domain, $currentDomains[0])) return false;
 
-		$jumpToWechat = ($_GET['wechat_jump'] ?? '') === '1';
-		if(isset($_GET['wechat_jump']) && !$jumpToWechat) return false;
-		$purpose = $jumpToWechat ? 'entry_wechat' : 'entry';
-		$expected = self::cashierSignature($purpose, $tradeNo, $expiresAt, $domain);
+		$expected = self::cashierSignature('entry', $tradeNo, $expiresAt, $domain);
 		if(!hash_equals($expected, $token)) return false;
 		return [
 			'expires' => $expiresAt,
 			'domain' => $domain,
-			'jump_to_wechat' => $jumpToWechat,
 		];
 	}
 
@@ -278,7 +271,7 @@ class jeepay_plugin
 		$path = is_array($parts) ? ($parts['path'] ?? '') : '';
 		if(!is_string($path) || stripos($path, '/api/webCashier/') === false) return;
 
-		if(!$DB->update('order', ['ext' => null], ['trade_no' => $tradeNo])){
+		if($DB->update('order', ['ext' => null], ['trade_no' => $tradeNo, 'ext' => $ext]) === false){
 			throw new Exception('旧 WEB_CASHIER 缓存清理失败，请重新发起订单');
 		}
 		$order['ext'] = null;
@@ -301,15 +294,17 @@ class jeepay_plugin
 		if($expiresAt <= time()) return ['type'=>'error', 'msg'=>'订单已过期，请重新发起支付'];
 		try{
 			$domain = select_cashier_domain(TRADE_NO, $expiresAt);
-			$entryUrl = self::cashierEntryUrl(TRADE_NO, $expiresAt, $domain);
 			$pageData = [
 				'cashier_stage' => 'cashier',
-				'cashier_entry_url' => $entryUrl,
+				'cashier_entry_url' => self::cashierEntryUrl(TRADE_NO, $expiresAt, $domain),
 			];
-			if(self::usesWechatLiteCashier($channel)){
-				$pageData['cashier_wechat_jump_url'] = self::cashierEntryUrl(
-					TRADE_NO, $expiresAt, $domain, true
-				);
+			if($channel['apptype'] === ['4'] && self::usesWechatLiteCashier($channel)){
+				// 仅选微信小程序时，跳转按钮直达 WX_LITE，扫码入口负责采集用户标识。
+				try{
+					$pageData['cashier_wechat_jump_url'] = self::createWxLiteLaunchUrl(TRADE_NO, $domain);
+				}catch(Throwable){
+					// 保留二维码入口，扫码后可重试生成支付链接。
+				}
 			}
 			return [
 				'type' => 'page',
@@ -327,9 +322,14 @@ class jeepay_plugin
 		global $DB, $channel, $order;
 		$tradeNo = TRADE_NO;
 		$request = self::verifyCashierRequest($tradeNo);
-		if(!$request || !checkwechat() || (int)($order['status'] ?? -1) !== 0
-			|| (int)$order['channel'] !== (int)$channel['id']){
+		if(!$request){
 			return ['type'=>'error', 'msg'=>'收银台链接已失效，请重新打开订单'];
+		}
+		if(!checkwechat()){
+			return ['type'=>'error', 'msg'=>'请使用微信扫一扫，打开收银台二维码'];
+		}
+		if((int)($order['status'] ?? -1) !== 0 || (int)$order['channel'] !== (int)$channel['id']){
+			return ['type'=>'error', 'msg'=>'订单已完成或支付通道不匹配'];
 		}
 
 		try{
@@ -340,12 +340,7 @@ class jeepay_plugin
 			}else{
 				$buyer = $_GET['channelUserId'] ?? '';
 				if(!is_string($buyer) || $buyer === ''){
-					$redirectUrl = self::cashierEntryUrl(
-						$tradeNo,
-						$request['expires'],
-						$request['domain'],
-						$request['jump_to_wechat']
-					);
+					$redirectUrl = self::cashierEntryUrl($tradeNo, $request['expires'], $request['domain']);
 					$param = [
 						'mchNo' => $channel['appmchid'],
 						'appId' => $channel['appid'],
@@ -416,9 +411,6 @@ class jeepay_plugin
 					$launchUrl = self::createWxLiteLaunchUrl($tradeNo, $request['domain']);
 				}catch(Throwable $e){
 					return ['type'=>'error', 'msg'=>'WX_LITE 收银台生成失败：'.$e->getMessage()];
-				}
-				if($request['jump_to_wechat']){
-					return ['type'=>'jump', 'url'=>$launchUrl];
 				}
 				return [
 					'type' => 'page',
