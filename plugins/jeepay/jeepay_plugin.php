@@ -232,19 +232,26 @@ class jeepay_plugin
 		return null;
 	}
 
-	static private function wechatLaunchUrl($cashierUrl)
+	static private function wechatLaunchUrl($cashierUrl, $cashierDomain)
 	{
 		$parts = parse_url($cashierUrl);
 		if(!is_array($parts) || strtolower($parts['host'] ?? '') !== 'wxmpurl.cn') return $cashierUrl;
 
 		$pathToken = trim((string)($parts['path'] ?? ''), '/');
 		if(!preg_match('/^[A-Za-z0-9_-]{1,64}$/D', $pathToken)) return $cashierUrl;
+		$domainHost = parse_url($cashierDomain, PHP_URL_HOST);
+		if(!is_string($domainHost) || !preg_match('/^[A-Za-z0-9.-]+$/D', $domainHost)){
+			throw new Exception('微信跳转域名无效');
+		}
 
-		// HAR shows wxmpurl.cn/<token> embeds the same token in weixin://dl/business/?t=<token>.
-		return 'weixin://dl/business/?t='.rawurlencode($pathToken);
+		// WeChat wraps this scheme in servicewechat.com/wxascheme/jump_wxa and adds its session pass_ticket.
+		return 'weixin://dl/business/?'.http_build_query([
+			't' => $pathToken,
+			'domain' => $domainHost,
+		], '', '&', PHP_QUERY_RFC3986);
 	}
 
-	static private function createWxLiteLaunchUrl($tradeNo)
+	static private function createWxLiteLaunchUrl($tradeNo, $cashierDomain)
 	{
 		self::clearCachedWebCashier($tradeNo);
 		list($type, $payData) = self::addOrder('WX_LITE');
@@ -253,7 +260,7 @@ class jeepay_plugin
 			$returnedType = is_string($type) ? strtoupper($type) : 'UNKNOWN';
 			throw new Exception('WX_LITE 返回 '.$returnedType.' 数据，但未包含有效收银台 URL');
 		}
-		return self::wechatLaunchUrl($cashierUrl);
+		return self::wechatLaunchUrl($cashierUrl, $cashierDomain);
 	}
 
 	// Discard only a legacy WEB_CASHIER response before creating the WX_LITE order.
@@ -406,7 +413,7 @@ class jeepay_plugin
 
 			if(self::usesWechatLiteCashier($channel)){
 				try{
-					$launchUrl = self::createWxLiteLaunchUrl($tradeNo);
+					$launchUrl = self::createWxLiteLaunchUrl($tradeNo, $request['domain']);
 				}catch(Throwable $e){
 					return ['type'=>'error', 'msg'=>'WX_LITE 收银台生成失败：'.$e->getMessage()];
 				}
@@ -699,7 +706,7 @@ class jeepay_plugin
 		}
 
 		try{
-			$launchUrl = self::createWxLiteLaunchUrl($tradeNo);
+			$launchUrl = self::createWxLiteLaunchUrl($tradeNo, $request['domain']);
 		}catch(Exception $ex){
 			return ['type'=>'error', 'msg'=>'WX_LITE 下单失败！'.$ex->getMessage()];
 		}

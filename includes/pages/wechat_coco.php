@@ -354,15 +354,15 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
                         </div>
                     </div>
                     <?php if (!empty($cashier_wechat_jump_url)) { ?>
-                    <a class="wechat-cashier-pay-button" id="wechat-cashier-wechat-button"
-                       href="<?php echo $escape($cashier_wechat_jump_url); ?>">
+                    <button class="wechat-cashier-pay-button" id="wechat-cashier-wechat-button"
+                            type="button">
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                             <path d="M12 3v12m0 0 4-4m-4 4-4-4M5 14v4a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-4"
                                   stroke="currentColor" stroke-width="1.8"
                                   stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                         跳转微信
-                    </a>
+                    </button>
                     <?php } ?>
                     <p class="wechat-cashier-scan-hint">
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -551,10 +551,23 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
     var loading = document.getElementById('wechat-cashier-qr-loading');
     var expired = document.getElementById('wechat-cashier-qr-expired');
     var countdown = document.getElementById('wechat-cashier-countdown');
+    var wechatButton = document.getElementById('wechat-cashier-wechat-button');
+    var wechatJumpUrl = <?php echo json_encode(
+        (string)($cashier_wechat_jump_url ?? ''),
+        JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+    ); ?>;
     var tradeNo = <?php echo json_encode(
         (string)$tradeNo,
         JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
     ); ?>;
+
+    if (wechatButton && wechatJumpUrl) {
+        wechatButton.addEventListener('click', function () {
+            if (wechatButton.disabled) return;
+            wechatButton.disabled = true;
+            window.location.assign(wechatJumpUrl);
+        });
+    }
 
     // 查询系统订单状态，支付成功后跳转到系统返回页。
     function pollOrderStatus() {
@@ -585,7 +598,7 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
             var button = document.getElementById(id);
             if (!button) return;
             button.setAttribute('aria-disabled', 'true');
-            button.removeAttribute('href');
+            if ('disabled' in button) button.disabled = true;
             button.style.opacity = '.55';
             button.style.pointerEvents = 'none';
         });
