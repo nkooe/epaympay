@@ -393,6 +393,67 @@ case 'order': //订单详情
 	$result=array("code"=>0,"msg"=>"succ","data"=>$row);
 	exit(json_encode($result));
 break;
+case 'blackOrder': //一键拉黑订单IP和支付账号
+	$trade_no = trim((string)($_POST['trade_no'] ?? ''));
+	if($trade_no === '' || !preg_match('/^[a-zA-Z0-9._|\-]{1,64}$/', $trade_no)){
+		exit(json_encode(['code'=>-1, 'msg'=>'订单号格式错误']));
+	}
+	$order = $DB->getRow(
+		'SELECT trade_no,ip,buyer FROM pre_order WHERE trade_no=:trade_no LIMIT 1',
+		[':trade_no'=>$trade_no]
+	);
+	$ip = trim((string)($order['ip'] ?? ''));
+	$buyer = trim((string)($order['buyer'] ?? ''));
+	if(!$order || ($ip === '' && $buyer === '')){
+		exit(json_encode(['code'=>-1, 'msg'=>'该订单没有可拉黑的支付IP或支付账号']));
+	}
+	$remark = '订单一键拉黑：'.$trade_no;
+	$items = [];
+	if($ip !== '') $items[] = ['type'=>1, 'content'=>$ip];
+	if($buyer !== '') $items[] = ['type'=>0, 'content'=>$buyer];
+	$created = 0;
+	$existing = 0;
+	try{
+		$DB->beginTransaction();
+		foreach($items as $item){
+			$found = $DB->getRow(
+				'SELECT id FROM pre_blacklist WHERE type=:type AND content=:content LIMIT 1',
+				[':type'=>$item['type'], ':content'=>$item['content']]
+			);
+			if($found){
+				$existing++;
+				continue;
+			}
+			$inserted = $DB->insert('blacklist', [
+				'type'=>$item['type'],
+				'content'=>$item['content'],
+				'addtime'=>'NOW()',
+				'endtime'=>null,
+				'remark'=>$remark,
+			]);
+			if($inserted === false){
+				$found = $DB->getRow(
+					'SELECT id FROM pre_blacklist WHERE type=:type AND content=:content LIMIT 1',
+					[':type'=>$item['type'], ':content'=>$item['content']]
+				);
+				if(!$found) throw new Exception('写入黑名单失败');
+				$existing++;
+			}else{
+				$created++;
+			}
+		}
+		$DB->commit();
+	}catch(Throwable $e){
+		if(method_exists($DB, 'rollBack')) $DB->rollBack();
+		exit(json_encode(['code'=>-1, 'msg'=>'一键拉黑失败：'.$e->getMessage()]));
+	}
+	exit(json_encode([
+		'code'=>0,
+		'msg'=>'已将订单中存在的支付IP和支付账号加入黑名单',
+		'created'=>$created,
+		'existing'=>$existing,
+	]));
+break;
 case 'subOrders':
 	$trade_no=daddslashes(trim($_GET['trade_no']));
 	$list = \lib\Payment::getSubOrders($trade_no);

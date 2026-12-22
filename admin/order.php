@@ -404,7 +404,7 @@ function showOrder(trade_no) {
 					item += '<tr><td class="info" class="orderTitle">通知状态</td><td colspan="5" class="orderContent">'+(data.notify==0?'<span class="label label-success">通知成功</span>':'<span class="label label-danger">通知失败</span>（已通知'+data.notify+'次）')+'</td></tr>';
 				}
 				item += '<tr><td colspan="6" style="text-align:center" class="orderTitle"><b>订单操作</b></td></tr>';
-				item += '<tr><td colspan="6"><a href="javascript:callnotify(\''+data.trade_no+'\')" class="btn btn-xs btn-default">重新通知(异步)</a>&nbsp;<a href="javascript:callreturn(\''+data.trade_no+'\')" class="btn btn-xs btn-default">重新通知(同步)</a>'+(data.combine==1?'&nbsp;<a href="javascript:showSubOrders(\''+data.trade_no+'\')" class="btn btn-xs btn-default">查看子订单列表</a>':'')+'</td></tr>';
+				item += '<tr><td colspan="6"><a href="javascript:callnotify(\''+data.trade_no+'\')" class="btn btn-xs btn-default">重新通知(异步)</a>&nbsp;<a href="javascript:callreturn(\''+data.trade_no+'\')" class="btn btn-xs btn-default">重新通知(同步)</a>'+(data.combine==1?'&nbsp;<a href="javascript:showSubOrders(\''+data.trade_no+'\')" class="btn btn-xs btn-default">查看子订单列表</a>':'')+((data.ip || data.buyer)?'&nbsp;<a href="javascript:oneClickBlackOrder(\''+data.trade_no+'\')" class="btn btn-xs btn-danger">一键拉黑IP/用户账号</a>':'')+'</td></tr>';
 				item += '</table>';
 				var area = [$(window).width() > 480 ? '480px' : '100%', ';max-height:100%'];
 				layer.open({
@@ -872,6 +872,30 @@ function addBlackList(stype, scontent){
 				}
 			});
 		}
+	});
+}
+function oneClickBlackOrder(trade_no){
+	layer.confirm('确认永久拉黑该订单的支付IP和支付账号？', {icon:3, title:'一键拉黑确认'}, function(index){
+		layer.close(index);
+		var ii = layer.load(2, {shade:[0.1,'#fff']});
+		$.ajax({
+			type:'POST',
+			url:'ajax_order.php?act=blackOrder',
+			data:{trade_no:trade_no},
+			dataType:'json',
+			success:function(data){
+				layer.close(ii);
+				if(data.code == 0){
+					layer.alert(data.msg, {icon:1});
+				}else{
+					layer.alert(data.msg || '一键拉黑失败', {icon:2});
+				}
+			},
+			error:function(){
+				layer.close(ii);
+				layer.msg('服务器错误');
+			}
+		});
 	});
 }
 function alipayRedPacketTansfer(trade_no){
