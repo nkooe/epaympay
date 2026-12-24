@@ -115,6 +115,30 @@ class jeepay_plugin
 		return (float)sprintf('%.0f', (floatval($s1) + floatval($s2)) * 1000);
 	}
 
+	static private function providerResponseSummary($raw, $result = null)
+	{
+		if(is_array($result)){
+			$summary = [];
+			foreach(['code', 'msg', 'errCode', 'errMsg', 'error', 'message', 'subCode', 'subMsg'] as $key){
+				if(isset($result[$key]) && is_scalar($result[$key])) $summary[$key] = (string)$result[$key];
+			}
+			if(isset($result['data']) && is_array($result['data'])){
+				foreach(['errCode', 'errMsg', 'error', 'message', 'payDataType'] as $key){
+					if(isset($result['data'][$key]) && is_scalar($result['data'][$key])){
+						$summary['data.'.$key] = (string)$result['data'][$key];
+					}
+				}
+			}
+			if($summary) return json_encode($summary, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+		}
+
+		$text = is_string($raw) ? trim(strip_tags($raw)) : '';
+		$text = preg_replace('/\s+/u', ' ', $text) ?? $text;
+		$text = preg_replace('/((?:sign|appkey|token|pass_ticket)\s*[=:]\s*)[^&\s,}]+/iu', '$1[redacted]', $text) ?? $text;
+		if($text === '') return '空响应';
+		return function_exists('mb_substr') ? mb_substr($text, 0, 500, 'UTF-8') : substr($text, 0, 500);
+	}
+
 	// 收银台入口有效期与订单创建时间绑定。
 	static private function cashierExpiresAt()
 	{
@@ -469,6 +493,17 @@ class jeepay_plugin
 		return is_string($cookie) && hash_equals($expected, $cookie) ? $buyer : false;
 	}
 
+	static private function cashierResponseError($message)
+	{
+		if(($_GET['cashier'] ?? '') === 'pay' && (string)($_GET['ajax'] ?? '') === '1'){
+			return ['type'=>'json', 'data'=>[
+				'code'=>-1,
+				'msg'=>(string)$message,
+			]];
+		}
+		return ['type'=>'error', 'msg'=>$message];
+	}
+
 	//下单通用
 	static private function addOrder($wayCode, $channelExtra = null){
 		global $siteurl, $channel, $order, $ordername, $conf, $clientip;
@@ -502,21 +537,27 @@ class jeepay_plugin
 		return \lib\Payment::lockPayData(TRADE_NO, function() use($apiurl, $param) {
 			$data = get_curl($apiurl, json_encode($param), 0, 0, 0, 0, 0, ['Content-Type: application/json']);
 			$result = is_string($data) ? json_decode($data, true) : null;
+			$responseSummary = self::providerResponseSummary($data, $result);
 			if(!isset($result['code']) || $result['code'] != 0){
 				$message = $result['msg'] ?? '';
-				throw new Exception(is_string($message) && $message !== '' ? $message : '返回数据解析失败');
+				if(!is_array($result)){
+					throw new Exception('Jeepay接口返回非JSON：'.$responseSummary);
+				}
+				$message = is_string($message) && $message !== '' ? $message : '返回数据解析失败';
+				$code = isset($result['code']) && is_scalar($result['code']) ? '['.$result['code'].']' : '';
+				throw new Exception('Jeepay下单失败'.$code.$message.'；原始摘要：'.$responseSummary);
 			}
 
 			$payment = $result['data'] ?? [];
 			if(!empty($payment['errMsg']) && is_string($payment['errMsg'])){
-				throw new Exception('['.($payment['errCode'] ?? '').']'.$payment['errMsg']);
+				throw new Exception('['.($payment['errCode'] ?? '').']'.$payment['errMsg'].'；原始摘要：'.$responseSummary);
 			}
 			if(!empty($payment['error']) && is_string($payment['error'])){
-				throw new Exception($payment['error']);
+				throw new Exception($payment['error'].'；原始摘要：'.$responseSummary);
 			}
 			$type = $payment['payDataType'] ?? '';
 			if(!is_string($type)){
-				throw new Exception('Jeepay 支付数据类型无效');
+				throw new Exception('Jeepay 支付数据类型无效；原始摘要：'.$responseSummary);
 			}
 			return [strtolower($type), $payment['payData'] ?? null];
 		});
@@ -723,11 +764,11 @@ class jeepay_plugin
 		if($cashierStage === 'pay'){
 			if(($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
 				|| (string)($_GET['ajax'] ?? '') !== '1'){
-				return ['type'=>'error','msg'=>'支付请求无效，请返回确认页重试'];
+				return self::cashierResponseError('支付请求无效，请返回确认页重试');
 			}
 			$openid = self::cashierBuyer($tradeNo);
 			if(!is_string($openid) || $openid === ''){
-				return ['type'=>'error','msg'=>'微信身份已失效，请重新扫描收银台二维码'];
+				return self::cashierResponseError('微信身份已失效，请重新扫描收银台二维码');
 			}
 		}else{
 			// 普通微信公众号入口仍按现有方式直接获取支付身份。
@@ -758,14 +799,14 @@ class jeepay_plugin
 		}
 
 		$blocks = checkBlockUser($openid, TRADE_NO);
-		if($blocks) return $blocks;
+		if($blocks) return self::cashierResponseError($blocks['msg'] ?? '支付账号被限制');
 		
 		//②、统一下单
 		try{
 			$extra = json_encode(['openid' => $openid]);
 			list($type, $jsApiParameters) = self::addOrder('WX_JSAPI', $extra);
 		}catch(Exception $ex){
-			return ['type'=>'error','msg'=>'微信支付下单失败！'.$ex->getMessage()];
+			return self::cashierResponseError('微信支付下单失败！'.$ex->getMessage());
 		}
 
 		if($type === 'payurl'){
@@ -777,7 +818,7 @@ class jeepay_plugin
 			if(!$urlParts || !filter_var($payUrl, FILTER_VALIDATE_URL)
 				|| !in_array(strtolower($urlParts['scheme'] ?? ''), ['http', 'https'], true)
 				|| empty($urlParts['host'])){
-				return ['type'=>'error','msg'=>'Jeepay返回的微信支付链接无效'];
+				return self::cashierResponseError('Jeepay返回的微信支付链接无效');
 			}
 			if($cashierStage === 'pay'){
 				return ['type'=>'json', 'data'=>['code'=>0, 'payurl'=>$payUrl]];
@@ -785,12 +826,12 @@ class jeepay_plugin
 			return ['type'=>'jump', 'url'=>$payUrl];
 		}
 		if($type !== 'wxapp'){
-			return ['type'=>'error','msg'=>'Jeepay微信下单返回了非JSAPI支付数据'];
+			return self::cashierResponseError('Jeepay微信下单返回了非JSAPI支付数据');
 		}
 
 		$paymentData = json_decode((string)$jsApiParameters, true);
 		if(!is_array($paymentData)){
-			return ['type'=>'error','msg'=>'Jeepay未返回有效的微信JSAPI参数'];
+			return self::cashierResponseError('Jeepay未返回有效的微信JSAPI参数');
 		}
 		if(empty($paymentData['appId']) && !empty($paymentData['appid'])){
 			$paymentData['appId'] = $paymentData['appid'];
@@ -801,7 +842,7 @@ class jeepay_plugin
 			$paymentData['appId'] = $wxinfo['appid'] ?? '';
 		}
 		if(empty($paymentData['appId'])){
-			return ['type'=>'error','msg'=>'Jeepay支付参数缺少微信公众号AppId，请核对通道绑定'];
+			return self::cashierResponseError('Jeepay支付参数缺少微信公众号AppId，请核对通道绑定');
 		}
 		if($cashierStage === 'pay'){
 			return [

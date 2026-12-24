@@ -517,8 +517,24 @@ $pageTitle = $isConfirmPage ? '确认支付' : '微信收银台';
             cache: 'no-store',
             headers: {'Accept': 'application/json'}
         }).then(function (response) {
-            if (!response.ok) throw new Error('支付请求失败');
-            return response.json();
+            return response.text().then(function (raw) {
+                var result;
+                try {
+                    result = JSON.parse(raw);
+                } catch (parseError) {
+                    var plain = raw.replace(/<[^>]+>/g, ' ')
+                        .replace(/\s+/g, ' ')
+                        .trim();
+                    throw new Error(
+                        '支付接口返回非 JSON（HTTP ' + response.status + '）：'
+                        + (plain ? plain.slice(0, 300) : '空响应')
+                    );
+                }
+                if (!response.ok && (!result || Number(result.code) === 0)) {
+                    throw new Error('支付接口请求失败（HTTP ' + response.status + '）');
+                }
+                return result;
+            });
         }).then(function (result) {
             if (result && Number(result.code) === 0 && result.payurl) {
                 window.location.replace(result.payurl);
